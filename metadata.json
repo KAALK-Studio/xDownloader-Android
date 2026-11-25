@@ -1,0 +1,6 @@
+{
+  "name": "MIES Fetch",
+  "description": "Minimalist Android download manager interface following the MIES Design Language v2.1 with dark/light themes and configurable accent colors.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

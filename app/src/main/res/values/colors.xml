@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="mies_granite_bg">#FFE7E7E5</color>
+    <color name="mies_granite_surface">#FFEEEEEC</color>
+    <color name="mies_graphite_bg">#FF292A29</color>
+    <color name="mies_graphite_surface">#FF323332</color>
+</resources>
