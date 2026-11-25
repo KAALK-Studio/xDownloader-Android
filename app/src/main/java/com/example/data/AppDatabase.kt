@@ -30,7 +30,7 @@ abstract class AppDatabase : RoomDatabase() {
             ?: Room.databaseBuilder(
               context.applicationContext,
               AppDatabase::class.java,
-              "mies_fetch.db",
+              "iget.db",
             ).build().also { instance = it }
         }
   }

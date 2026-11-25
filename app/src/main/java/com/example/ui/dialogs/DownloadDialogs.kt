@@ -1016,7 +1016,7 @@ private fun ExportListDialog(
         icon = if (showIcons) MiesIcons.Export else null,
         onClick = {
           if (exportPreview.isNotEmpty()) {
-            exportFileLauncher.launch("mies-fetch-queue.txt")
+            exportFileLauncher.launch("iget-queue.txt")
           } else {
             onDismiss()
           }

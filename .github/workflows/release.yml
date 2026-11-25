@@ -71,7 +71,7 @@ jobs:
               -alias upload \
               -storepass ci-release-pass \
               -keypass ci-release-pass \
-              -dname "CN=MIES Fetch CI, O=MIES Studio, C=US"
+              -dname "CN=iGet CI, O=Hoorband Studio, C=US"
             echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/my-upload-key.jks" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=ci-release-pass" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=ci-release-pass" >> "$GITHUB_ENV"
@@ -100,34 +100,34 @@ jobs:
           for apk in app/build/outputs/apk/release/*.apk; do
             base=$(basename "$apk")
             if [[ "$base" == *"arm64-v8a"* ]]; then
-              cp "$apk" "release-artifacts/MIES-Fetch-${TAG}-arm64-v8a.apk"
+              cp "$apk" "release-artifacts/iGet-${TAG}-arm64-v8a.apk"
             elif [[ "$base" == *"armeabi-v7a"* ]]; then
-              cp "$apk" "release-artifacts/MIES-Fetch-${TAG}-armeabi-v7a.apk"
+              cp "$apk" "release-artifacts/iGet-${TAG}-armeabi-v7a.apk"
             elif [[ "$base" == *"x86_64"* ]]; then
-              cp "$apk" "release-artifacts/MIES-Fetch-${TAG}-x86_64.apk"
+              cp "$apk" "release-artifacts/iGet-${TAG}-x86_64.apk"
             elif [[ "$base" == *"x86"* ]]; then
-              cp "$apk" "release-artifacts/MIES-Fetch-${TAG}-x86.apk"
+              cp "$apk" "release-artifacts/iGet-${TAG}-x86.apk"
             elif [[ "$base" == *"universal"* ]]; then
-              cp "$apk" "release-artifacts/MIES-Fetch-${TAG}-universal.apk"
+              cp "$apk" "release-artifacts/iGet-${TAG}-universal.apk"
             else
               cp "$apk" "release-artifacts/$base"
             fi
           done
 
-          cp app/build/outputs/bundle/release/app-release.aab "release-artifacts/MIES-Fetch-${TAG}.aab"
+          cp app/build/outputs/bundle/release/app-release.aab "release-artifacts/iGet-${TAG}.aab"
           ls -lh release-artifacts
 
       - name: Upload Workflow Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: mies-fetch-release-binaries
+          name: iget-release-binaries
           path: release-artifacts/*
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.artifacts.outputs.tag }}
-          name: MIES Fetch ${{ steps.artifacts.outputs.tag }}
+          name: iGet ${{ steps.artifacts.outputs.tag }}
           generate_release_notes: true
           files: release-artifacts/*
         env:

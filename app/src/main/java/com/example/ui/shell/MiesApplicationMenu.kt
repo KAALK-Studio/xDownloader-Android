@@ -693,8 +693,8 @@ fun MiesApplicationMenu(
       }
       Spacer(Modifier.height(6.dp))
       CreatorInfoLine(icon = MiesIcons.Info, text = strings.developerCredit)
-      CreatorInfoLine(icon = MiesIcons.Globe, text = "https://mies-studio.dev")
-      CreatorInfoLine(icon = MiesIcons.Mail, text = "contact@mies-studio.dev")
+      CreatorInfoLine(icon = MiesIcons.Globe, text = "https://hoorband.com")
+      CreatorInfoLine(icon = MiesIcons.Mail, text = "info@hoorband.com")
 
       Spacer(Modifier.height(MiesDimens.space3))
       HorizontalDivider(thickness = MiesDimens.borderWidth, color = colors.border)

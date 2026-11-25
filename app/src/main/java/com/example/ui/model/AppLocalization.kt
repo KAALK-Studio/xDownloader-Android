@@ -210,7 +210,7 @@ data class MiesStrings(
 
 val EnglishStrings =
   MiesStrings(
-    appName = "MIES Fetch",
+    appName = "iGet",
     downloadsTitle = "Downloads",
     selectedCountSuffix = "Selected",
     itemsLabel = "items",
@@ -306,7 +306,7 @@ val EnglishStrings =
     uploadLabel = "Upload",
     capLabel = "Cap",
     exit = "Exit",
-    developerCredit = "Developer: MIES Studio",
+    developerCredit = "Developer: Hoorband Studio",
     activeWord = "active",
     totalWord = "total",
     selectedShort = "sel",
@@ -389,7 +389,7 @@ val EnglishStrings =
 
 val PersianStrings =
   MiesStrings(
-    appName = "MIES Fetch",
+    appName = "iGet",
     downloadsTitle = "دانلودها",
     selectedCountSuffix = "انتخاب‌شده",
     itemsLabel = "مورد",
@@ -485,7 +485,7 @@ val PersianStrings =
     uploadLabel = "آپلود",
     capLabel = "سقف",
     exit = "خروج",
-    developerCredit = "توسعه‌دهنده: MIES Studio",
+    developerCredit = "توسعه‌دهنده: Hoorband Studio",
     activeWord = "فعال",
     totalWord = "کل",
     selectedShort = "انتخاب",

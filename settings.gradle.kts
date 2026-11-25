@@ -26,6 +26,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "MIES Fetch"
+rootProject.name = "iGet"
 
 include(":app")

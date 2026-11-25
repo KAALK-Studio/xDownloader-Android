@@ -129,7 +129,7 @@ class DownloadForegroundService : Service() {
   companion object {
     const val ACTION_START = "com.example.download.ACTION_START"
     const val ACTION_STOP = "com.example.download.ACTION_STOP"
-    private const val CHANNEL_ID = "mies_fetch_transfers"
+    private const val CHANNEL_ID = "iget_transfers"
     private const val NOTIFICATION_ID = 4102
   }
 }
