@@ -1,7 +1,13 @@
 package com.example.ui.shell
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -74,6 +80,22 @@ fun MiesDownloadManagerScreen(
   val scope = rememberCoroutineScope()
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
+
+  val notificationPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+
+  val ensureNotificationPermissionIfNeeded: () -> Unit = remember(context) {
+    {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val granted =
+          ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+          notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+      }
+    }
+  }
 
   // Continuous foreground telemetry sampler so GPU/CPU/RAM/Net/Storage/Battery record every 0.5s
   // even while the drawer is closed and user drags or interacts with downloads.
@@ -229,18 +251,27 @@ fun MiesDownloadManagerScreen(
               onDeleteWithFilesSelected = {
                 viewModel.openDeleteWithFilesDialog(state.selectedIds)
               },
-              onStartSelected = { viewModel.startSelectedUi(forceStart = false) },
-              onForceStartSelected = { viewModel.startSelectedUi(forceStart = true) },
+              onStartSelected = {
+                ensureNotificationPermissionIfNeeded()
+                viewModel.startSelectedUi(forceStart = false)
+              },
+              onForceStartSelected = {
+                ensureNotificationPermissionIfNeeded()
+                viewModel.startSelectedUi(forceStart = true)
+              },
               onPauseSelected = viewModel::pauseSelectedUi,
               onStopSelected = viewModel::stopSelectedUi,
-              onStartAll = viewModel::startAllUi,
+              onStartAll = {
+                ensureNotificationPermissionIfNeeded()
+                viewModel.startAllUi()
+              },
               onStopAll = viewModel::stopAllUi,
               onSelectQueueOrder = viewModel::setQueueOrder,
               onSelectStatusFilter = viewModel::setStatusFilter,
               onSelectSortOption = viewModel::setSortOption,
               onSelectLayoutMode = viewModel::setLayoutMode,
               onToggleSearch = viewModel::toggleSearch,
-              onRefresh = viewModel::resetSampleListUi,
+              onRefresh = viewModel::refreshQueueAndResetFilters,
             )
           }
 
@@ -259,12 +290,21 @@ fun MiesDownloadManagerScreen(
             onToggleSelect = viewModel::toggleItemSelection,
             onSelectAllVisible = viewModel::selectAllVisible,
             onClearSelection = viewModel::clearSelection,
-            onToggleItemStatus = viewModel::toggleItemStatusUi,
+            onToggleItemStatus = { id ->
+              ensureNotificationPermissionIfNeeded()
+              viewModel.toggleItemStatusUi(id)
+            },
             onPauseItem = viewModel::pauseIdUi,
             onStopItem = viewModel::stopIdUi,
-            onForceStartItem = viewModel::forceStartIdUi,
+            onForceStartItem = { id ->
+              ensureNotificationPermissionIfNeeded()
+              viewModel.forceStartIdUi(id)
+            },
             onChangeLocationItem = { id -> viewModel.openChangeLocationDialog(setOf(id)) },
-            onRedownloadItem = { id -> viewModel.redownloadIdsUi(setOf(id)) },
+            onRedownloadItem = { id ->
+              ensureNotificationPermissionIfNeeded()
+              viewModel.redownloadIdsUi(setOf(id))
+            },
             onForceRecheckItem = { id -> viewModel.forceRecheckIdsUi(setOf(id)) },
             onEditTrackersItem = viewModel::openEditTrackersDialog,
             onMoveToTop = viewModel::moveToTop,
@@ -273,7 +313,7 @@ fun MiesDownloadManagerScreen(
             onDeleteWithFilesItem = { id -> viewModel.openDeleteWithFilesDialog(setOf(id)) },
             onReorderByIds = viewModel::reorderByIds,
             onOpenAddDialog = { viewModel.openDialog(ActiveDialog.ADD_DOWNLOAD) },
-            onResetFilters = viewModel::resetSampleListUi,
+            onResetFilters = viewModel::refreshQueueAndResetFilters,
             modifier = Modifier.weight(1f),
           )
 
@@ -288,6 +328,8 @@ fun MiesDownloadManagerScreen(
               seedingCount = seedingCount,
               totalCount = state.items.size,
               selectedCount = state.selectedIds.size,
+              totalDownloadBytesPerSec = state.totalDownloadBytesPerSec,
+              totalUploadBytesPerSec = state.totalUploadBytesPerSec,
               limitSummary = state.downloadLimitSummary,
               schedulerActive = state.schedulerEnabled,
               schedulerWindowLabel = "${state.scheduleStartFormatted}-${state.scheduleEndFormatted}",
@@ -325,11 +367,20 @@ fun MiesDownloadManagerScreen(
       onAppendLinkToDraft = viewModel::appendLinkToDraft,
       onUpdateAddSegmentsDraft = viewModel::updateAddSegmentsDraft,
       onConfirmAddToQueue = { viewModel.confirmAddLinks(startImmediately = false) },
-      onConfirmAddAndStart = { viewModel.confirmAddLinks(startImmediately = true) },
-      onToggleItemStatus = viewModel::toggleItemStatusUi,
+      onConfirmAddAndStart = {
+        ensureNotificationPermissionIfNeeded()
+        viewModel.confirmAddLinks(startImmediately = true)
+      },
+      onToggleItemStatus = { id ->
+        ensureNotificationPermissionIfNeeded()
+        viewModel.toggleItemStatusUi(id)
+      },
       onPauseItem = viewModel::pauseIdUi,
       onStopItem = viewModel::stopIdUi,
-      onForceStartItem = viewModel::forceStartIdUi,
+      onForceStartItem = { id ->
+        ensureNotificationPermissionIfNeeded()
+        viewModel.forceStartIdUi(id)
+      },
       onUpdateItemSegments = viewModel::updateItemSegments,
       onOpenChangeLocation = viewModel::openChangeLocationDialog,
       onUpdateChangeLocationDraft = viewModel::updateChangeLocationDraft,

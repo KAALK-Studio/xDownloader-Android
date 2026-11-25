@@ -77,7 +77,7 @@ fun MiesApplicationMenu(
   safePadding: MiesDisplaySafePadding,
   telemetrySnapshot: ResourceTelemetrySnapshot,
   onToggleSection: (MenuSection) -> Unit,
-  onSelectDownloadFolder: (String) -> Unit,
+  onSelectDownloadFolder: (String, String?) -> Unit,
   onTogglePauseOnMetered: (Boolean) -> Unit,
   onToggleAutoStart: (Boolean) -> Unit,
   onSelectLanguage: (AppLanguage) -> Unit,
@@ -114,7 +114,7 @@ fun MiesApplicationMenu(
         }
         val decoded = Uri.decode(uri.lastPathSegment ?: "Downloads/iGet")
         val readablePath = decoded.substringAfter(':', decoded).ifEmpty { "Downloads/iGet" }
-        onSelectDownloadFolder(readablePath)
+        onSelectDownloadFolder(readablePath, uri.toString())
       }
     }
 

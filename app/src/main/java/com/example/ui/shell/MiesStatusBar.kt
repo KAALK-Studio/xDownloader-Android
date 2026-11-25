@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.formatTransferRate
 import com.example.ui.components.MiesDisplaySafePadding
 import com.example.ui.components.MiesIcons
 import com.example.ui.theme.MiesDimens
@@ -44,6 +45,8 @@ fun MiesStatusBar(
   seedingCount: Int,
   totalCount: Int,
   selectedCount: Int,
+  totalDownloadBytesPerSec: Long,
+  totalUploadBytesPerSec: Long,
   limitSummary: String,
   schedulerActive: Boolean,
   schedulerWindowLabel: String,
@@ -53,20 +56,9 @@ fun MiesStatusBar(
   val colors = MiesTheme.colors
   val strings = MiesTheme.strings
 
-  val dlSpeedLabel =
-    when {
-      downloadingCount == 0 -> "0 B/s"
-      downloadingCount == 1 -> "4.8 MB/s"
-      else -> "6.7 MB/s"
-    }
+  val dlSpeedLabel = formatTransferRate(totalDownloadBytesPerSec)
   val uploadStreams = downloadingCount + seedingCount
-  val ulSpeedLabel =
-    when {
-      uploadStreams == 0 -> "0 B/s"
-      seedingCount > 0 && downloadingCount == 0 -> "180 KB/s"
-      uploadStreams == 1 -> "112 KB/s"
-      else -> "292 KB/s"
-    }
+  val ulSpeedLabel = formatTransferRate(totalUploadBytesPerSec)
 
   val isUnlimited = limitSummary == "Unlimited"
   val localizedLimitSummary = if (isUnlimited) strings.unlimited else limitSummary

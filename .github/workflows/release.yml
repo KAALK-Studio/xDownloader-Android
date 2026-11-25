@@ -1,0 +1,124 @@
+name: Android Multi-ABI Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional release tag (e.g. v1.0.1)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build Per-ABI APKs, Universal APK & AAB
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Configure Release Signing Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "Using repository upload keystore from GitHub Secrets."
+          else
+            echo "::warning::KEYSTORE_BASE64 secret not set. Generating temporary CI keystore (for Play Store/Cafe Bazaar production, set KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD in GitHub Secrets)."
+            keytool -genkeypair -v \
+              -keystore my-upload-key.jks \
+              -storetype PKCS12 \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -alias upload \
+              -storepass ci-release-pass \
+              -keypass ci-release-pass \
+              -dname "CN=MIES Fetch CI, O=MIES Studio, C=US"
+            echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/my-upload-key.jks" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=ci-release-pass" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=ci-release-pass" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Per-ABI & Universal Release APKs
+        run: gradle assembleRelease -PabiSplits=true --no-daemon
+
+      - name: Build Android App Bundle (.aab)
+        run: gradle bundleRelease -PabiSplits=false --no-daemon
+
+      - name: Collect Release Artifacts
+        id: artifacts
+        shell: bash
+        run: |
+          mkdir -p release-artifacts
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${{ github.ref_name }}"
+          elif [ -n "${{ github.event.inputs.release_tag }}" ]; then
+            TAG="${{ github.event.inputs.release_tag }}"
+          else
+            TAG="v1.0-build-${{ github.run_number }}-${GITHUB_SHA::7}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          for apk in app/build/outputs/apk/release/*.apk; do
+            base=$(basename "$apk")
+            if [[ "$base" == *"arm64-v8a"* ]]; then
+              cp "$apk" "release-artifacts/MIES-Fetch-${TAG}-arm64-v8a.apk"
+            elif [[ "$base" == *"armeabi-v7a"* ]]; then
+              cp "$apk" "release-artifacts/MIES-Fetch-${TAG}-armeabi-v7a.apk"
+            elif [[ "$base" == *"x86_64"* ]]; then
+              cp "$apk" "release-artifacts/MIES-Fetch-${TAG}-x86_64.apk"
+            elif [[ "$base" == *"x86"* ]]; then
+              cp "$apk" "release-artifacts/MIES-Fetch-${TAG}-x86.apk"
+            elif [[ "$base" == *"universal"* ]]; then
+              cp "$apk" "release-artifacts/MIES-Fetch-${TAG}-universal.apk"
+            else
+              cp "$apk" "release-artifacts/$base"
+            fi
+          done
+
+          cp app/build/outputs/bundle/release/app-release.aab "release-artifacts/MIES-Fetch-${TAG}.aab"
+          ls -lh release-artifacts
+
+      - name: Upload Workflow Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mies-fetch-release-binaries
+          path: release-artifacts/*
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.artifacts.outputs.tag }}
+          name: MIES Fetch ${{ steps.artifacts.outputs.tag }}
+          generate_release_notes: true
+          files: release-artifacts/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

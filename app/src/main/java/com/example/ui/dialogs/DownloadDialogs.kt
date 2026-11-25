@@ -74,7 +74,7 @@ fun DownloadDialogsHost(
   onForceStartItem: (String) -> Unit,
   onUpdateItemSegments: (String, Int) -> Unit,
   onOpenChangeLocation: (Set<String>) -> Unit,
-  onUpdateChangeLocationDraft: (String) -> Unit,
+  onUpdateChangeLocationDraft: (String, String?) -> Unit,
   onConfirmChangeLocation: () -> Unit,
   onRedownloadIds: (Set<String>) -> Unit,
   onForceRecheckIds: (Set<String>) -> Unit,
@@ -186,6 +186,12 @@ private fun AddDownloadDialog(
   val torrentPickerLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
       if (uri != null) {
+        runCatching {
+          context.contentResolver.takePersistableUriPermission(
+            uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+          )
+        }
         onAppendLinkToDraft(uri.toString())
       }
     }
@@ -856,7 +862,7 @@ private fun ChangeLocationDialog(
   targetCount: Int,
   pathDraft: String,
   showIcons: Boolean,
-  onUpdatePath: (String) -> Unit,
+  onUpdatePath: (String, String?) -> Unit,
   onConfirm: () -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -872,7 +878,7 @@ private fun ChangeLocationDialog(
           )
         }
         val decoded = Uri.decode(uri.lastPathSegment ?: "Downloads/iGet")
-        onUpdatePath(decoded.substringAfter(':', decoded).ifEmpty { "Downloads/iGet" })
+        onUpdatePath(decoded.substringAfter(':', decoded).ifEmpty { "Downloads/iGet" }, uri.toString())
       }
     }
 
@@ -888,7 +894,7 @@ private fun ChangeLocationDialog(
     Column(verticalArrangement = Arrangement.spacedBy(MiesDimens.space3)) {
       MiesTextField(
         value = pathDraft,
-        onValueChange = onUpdatePath,
+        onValueChange = { onUpdatePath(it, null) },
         label = strings.folderPathLabel,
         placeholder = "Downloads/iGet",
         leadingIcon = MiesIcons.Folder,
@@ -974,8 +980,20 @@ private fun ExportListDialog(
 ) {
   val colors = MiesTheme.colors
   val strings = MiesTheme.strings
+  val context = LocalContext.current
   val clipboardManager = LocalClipboardManager.current
   val exportPreview = remember(items) { items.joinToString("\n") { it.sourceUrl } }
+  val exportFileLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+      if (uri != null && exportPreview.isNotEmpty()) {
+        runCatching {
+          context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
+            it.write(exportPreview)
+          }
+        }
+      }
+      onDismiss()
+    }
 
   MiesDialog(
     title = strings.exportQueueTitle,
@@ -996,7 +1014,13 @@ private fun ExportListDialog(
       MiesPrimaryButton(
         text = strings.done,
         icon = if (showIcons) MiesIcons.Export else null,
-        onClick = onDismiss,
+        onClick = {
+          if (exportPreview.isNotEmpty()) {
+            exportFileLauncher.launch("mies-fetch-queue.txt")
+          } else {
+            onDismiss()
+          }
+        },
       )
     },
   ) {

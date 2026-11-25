@@ -1,6 +1,13 @@
 package com.example.ui
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AppSettingsEntity
+import com.example.data.DownloadTaskEntity
+import com.example.download.DownloadEngine
+import com.example.download.DownloadStorageHelper
 import com.example.ui.model.ActiveDialog
 import com.example.ui.model.AppLanguage
 import com.example.ui.model.DownloadItemUi
@@ -12,7 +19,6 @@ import com.example.ui.model.MenuSection
 import com.example.ui.model.QueueOrderOption
 import com.example.ui.model.RibbonState
 import com.example.ui.model.RibbonTab
-import com.example.ui.model.SampleDownloadItems
 import com.example.ui.model.SortOption
 import com.example.ui.model.SpeedUnit
 import com.example.ui.model.StatusFilter
@@ -20,27 +26,105 @@ import com.example.ui.model.TorrentFileUi
 import com.example.ui.theme.MiesAccent
 import com.example.ui.theme.MiesThemeMode
 import java.net.URLDecoder
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
-class DownloadManagerViewModel : ViewModel() {
+class DownloadManagerViewModel(application: Application) : AndroidViewModel(application) {
+  private val appContext = application.applicationContext
+  private val engine = DownloadEngine.getInstance(appContext)
+
   private val _uiState = MutableStateFlow(DownloadManagerUiState())
   val uiState: StateFlow<DownloadManagerUiState> = _uiState.asStateFlow()
 
-  private var nextSampleCounter = 7
+  private var currentSettings = AppSettingsEntity()
+
+  init {
+    viewModelScope.launch {
+      combine(
+        engine.repository.allTasksFlow,
+        engine.repository.settingsFlow,
+        engine.speedSnapshot,
+      ) { tasks, settingsOrNull, speedSnap ->
+        Triple(tasks, settingsOrNull ?: AppSettingsEntity(), speedSnap)
+      }.collect { (tasks, settings, speedSnap) ->
+        currentSettings = settings
+        val uiItems =
+          tasks.map { entry ->
+            engine.toUiModel(
+              entity = entry.task,
+              torrentFiles = entry.torrentFiles,
+              live = speedSnap.perTask[entry.task.id],
+            )
+          }
+        val validIds = uiItems.map { it.id }.toSet()
+
+        _uiState.update { prev ->
+          prev.copy(
+            themeMode = settings.themeMode,
+            accent = settings.accent,
+            language = settings.language,
+            showRibbon = settings.showRibbon,
+            autoHideRibbon = settings.autoHideRibbon,
+            ribbonState = settings.ribbonState,
+            showStatusBar = settings.showStatusBar,
+            showButtonLabels = settings.showButtonLabels,
+            showButtonIcons = settings.showButtonIcons,
+            statusFilter = settings.statusFilter,
+            sortOption = settings.sortOption,
+            layoutMode = settings.layoutMode,
+            queueOrder = settings.queueOrder,
+            defaultDownloadFolder = settings.defaultDownloadFolder,
+            defaultDownloadTreeUri = settings.defaultDownloadTreeUri,
+            maxConcurrent = settings.maxConcurrent,
+            defaultSegments = settings.defaultSegments,
+            pauseOnMetered = settings.pauseOnMetered,
+            autoStartQueue = settings.autoStartQueue,
+            schedulerEnabled = settings.schedulerEnabled,
+            scheduleStartHour = settings.scheduleStartHour,
+            scheduleStartMinute = settings.scheduleStartMinute,
+            scheduleEndHour = settings.scheduleEndHour,
+            scheduleEndMinute = settings.scheduleEndMinute,
+            speedLimiterEnabled = settings.speedLimiterEnabled,
+            downloadLimitValue = settings.downloadLimitValue,
+            downloadLimitUnit = settings.downloadLimitUnit,
+            uploadLimitValue = settings.uploadLimitValue,
+            uploadLimitUnit = settings.uploadLimitUnit,
+            totalDownloadBytesPerSec = speedSnap.totalDownloadBps,
+            totalUploadBytesPerSec = speedSnap.totalUploadBps,
+            items = uiItems,
+            selectedIds = prev.selectedIds.intersect(validIds),
+            inspectedItemId = prev.inspectedItemId?.takeIf { it in validIds },
+          )
+        }
+      }
+    }
+  }
+
+  private fun persistSettings(transform: (AppSettingsEntity) -> AppSettingsEntity) {
+    val updated = transform(currentSettings)
+    currentSettings = updated
+    viewModelScope.launch { engine.applySettings(updated) }
+  }
 
   fun setThemeMode(mode: MiesThemeMode) {
     _uiState.update { it.copy(themeMode = mode) }
+    persistSettings { it.copy(themeMode = mode) }
   }
 
   fun setAccent(accent: MiesAccent) {
     _uiState.update { it.copy(accent = accent) }
+    persistSettings { it.copy(accent = accent) }
   }
 
   fun setLanguage(language: AppLanguage) {
     _uiState.update { it.copy(language = language) }
+    persistSettings { it.copy(language = language) }
   }
 
   fun toggleMenuSection(section: MenuSection) {
@@ -53,95 +137,75 @@ class DownloadManagerViewModel : ViewModel() {
 
   fun toggleShowStatusBar(enabled: Boolean) {
     _uiState.update { it.copy(showStatusBar = enabled) }
+    persistSettings { it.copy(showStatusBar = enabled) }
   }
 
   fun toggleShowButtonLabels(enabled: Boolean) {
     _uiState.update { it.copy(showButtonLabels = enabled) }
+    persistSettings { it.copy(showButtonLabels = enabled) }
   }
 
   fun toggleShowButtonIcons(enabled: Boolean) {
     _uiState.update { it.copy(showButtonIcons = enabled) }
+    persistSettings { it.copy(showButtonIcons = enabled) }
   }
 
   fun toggleShowRibbon(enabled: Boolean) {
-    _uiState.update { state ->
-      state.copy(
-        showRibbon = enabled,
-        ribbonState =
-          if (enabled && state.autoHideRibbon) RibbonState.COLLAPSED
-          else if (enabled && state.ribbonState == RibbonState.COLLAPSED) RibbonState.EXPANDED
-          else state.ribbonState,
-      )
-    }
+    val nextRibbon =
+      if (enabled && _uiState.value.autoHideRibbon) RibbonState.COLLAPSED
+      else if (enabled && _uiState.value.ribbonState == RibbonState.COLLAPSED) RibbonState.EXPANDED
+      else _uiState.value.ribbonState
+    _uiState.update { it.copy(showRibbon = enabled, ribbonState = nextRibbon) }
+    persistSettings { it.copy(showRibbon = enabled, ribbonState = nextRibbon) }
   }
 
   fun toggleShowRibbonIcons(enabled: Boolean) {
-    _uiState.update { state ->
-      val next =
-        if (enabled) {
-          if (state.autoHideRibbon) RibbonState.EXPANDED else RibbonState.EXPANDED
-        } else {
-          RibbonState.COLLAPSED
-        }
-      state.copy(ribbonState = next)
-    }
+    val next = if (enabled) RibbonState.EXPANDED else RibbonState.COLLAPSED
+    _uiState.update { it.copy(ribbonState = next) }
+    persistSettings { it.copy(ribbonState = next) }
   }
 
   fun toggleAutoHideRibbon(enabled: Boolean) {
-    _uiState.update { state ->
-      state.copy(
-        autoHideRibbon = enabled,
-        ribbonState = if (enabled) RibbonState.COLLAPSED else state.ribbonState,
-      )
-    }
+    val nextRibbon = if (enabled) RibbonState.COLLAPSED else _uiState.value.ribbonState
+    _uiState.update { it.copy(autoHideRibbon = enabled, ribbonState = nextRibbon) }
+    persistSettings { it.copy(autoHideRibbon = enabled, ribbonState = nextRibbon) }
   }
 
   fun selectRibbonTab(tab: RibbonTab) {
     _uiState.update { state ->
       val nextRibbonState =
-        if (state.ribbonState == RibbonState.COLLAPSED) {
-          RibbonState.EXPANDED
-        } else {
-          state.ribbonState
-        }
+        if (state.ribbonState == RibbonState.COLLAPSED) RibbonState.EXPANDED else state.ribbonState
       state.copy(activeTab = tab, ribbonState = nextRibbonState)
     }
   }
 
   fun toggleRibbonCollapse() {
-    _uiState.update { state ->
-      val next =
-        when (state.ribbonState) {
-          RibbonState.COLLAPSED -> RibbonState.EXPANDED
-          RibbonState.EXPANDED,
-          RibbonState.PINNED -> RibbonState.COLLAPSED
-        }
-      state.copy(ribbonState = next)
-    }
+    val next =
+      when (_uiState.value.ribbonState) {
+        RibbonState.COLLAPSED -> RibbonState.EXPANDED
+        RibbonState.EXPANDED,
+        RibbonState.PINNED -> RibbonState.COLLAPSED
+      }
+    _uiState.update { it.copy(ribbonState = next) }
+    persistSettings { it.copy(ribbonState = next) }
   }
 
   fun toggleRibbonPin() {
-    _uiState.update { state ->
-      val next =
-        when (state.ribbonState) {
-          RibbonState.PINNED -> RibbonState.EXPANDED
-          RibbonState.EXPANDED,
-          RibbonState.COLLAPSED -> RibbonState.PINNED
-        }
-      state.copy(
-        ribbonState = next,
-        autoHideRibbon = if (next == RibbonState.PINNED) false else state.autoHideRibbon,
-      )
-    }
+    val next =
+      when (_uiState.value.ribbonState) {
+        RibbonState.PINNED -> RibbonState.EXPANDED
+        RibbonState.EXPANDED,
+        RibbonState.COLLAPSED -> RibbonState.PINNED
+      }
+    val nextAutoHide = if (next == RibbonState.PINNED) false else _uiState.value.autoHideRibbon
+    _uiState.update { it.copy(ribbonState = next, autoHideRibbon = nextAutoHide) }
+    persistSettings { it.copy(ribbonState = next, autoHideRibbon = nextAutoHide) }
   }
 
   fun collapseTemporaryRibbon() {
     _uiState.update { state ->
-      if (state.ribbonState == RibbonState.EXPANDED) {
-        state.copy(ribbonState = RibbonState.COLLAPSED)
-      } else {
-        state
-      }
+      if (state.ribbonState == RibbonState.EXPANDED) state.copy(ribbonState = RibbonState.COLLAPSED)
+      else state
     }
   }
 
@@ -167,14 +231,17 @@ class DownloadManagerViewModel : ViewModel() {
 
   fun setStatusFilter(filter: StatusFilter) {
     _uiState.update { it.copy(statusFilter = filter) }
+    persistSettings { it.copy(statusFilter = filter) }
   }
 
   fun setSortOption(sort: SortOption) {
     _uiState.update { it.copy(sortOption = sort) }
+    persistSettings { it.copy(sortOption = sort) }
   }
 
   fun setLayoutMode(mode: LayoutMode) {
     _uiState.update { it.copy(layoutMode = mode) }
+    persistSettings { it.copy(layoutMode = mode) }
   }
 
   fun toggleSearch() {
@@ -192,49 +259,52 @@ class DownloadManagerViewModel : ViewModel() {
   }
 
   fun setQueueOrder(order: QueueOrderOption) {
-    _uiState.update { state ->
-      val reordered =
-        when (order) {
-          QueueOrderOption.ORDER_ADDED -> state.items
-          QueueOrderOption.NAME -> state.items.sortedBy { it.fileName.lowercase() }
-          QueueOrderOption.SIZE -> state.items.sortedByDescending { it.totalBytesApprox }
-          QueueOrderOption.TYPE ->
-            state.items.sortedWith(
-              compareBy<DownloadItemUi> { it.sourceType.name }.thenBy { it.fileName.lowercase() }
-            )
-        }
-      state.copy(queueOrder = order, items = reordered)
-    }
+    val current = _uiState.value.items
+    val reorderedIds =
+      when (order) {
+        QueueOrderOption.ORDER_ADDED -> current.map { it.id }
+        QueueOrderOption.NAME -> current.sortedBy { it.fileName.lowercase() }.map { it.id }
+        QueueOrderOption.SIZE -> current.sortedByDescending { it.totalBytesApprox }.map { it.id }
+        QueueOrderOption.TYPE ->
+          current
+            .sortedWith(compareBy<DownloadItemUi> { it.sourceType.name }.thenBy { it.fileName.lowercase() })
+            .map { it.id }
+      }
+    persistSettings { it.copy(queueOrder = order) }
+    viewModelScope.launch { engine.reorderTasks(reorderedIds) }
   }
 
-  fun setDefaultDownloadFolder(path: String) {
+  fun setDefaultDownloadFolder(path: String, treeUri: String? = null) {
     val clean = path.trim().ifEmpty { "Downloads/iGet" }
-    _uiState.update { it.copy(defaultDownloadFolder = clean) }
+    _uiState.update { it.copy(defaultDownloadFolder = clean, defaultDownloadTreeUri = treeUri) }
+    persistSettings { it.copy(defaultDownloadFolder = clean, defaultDownloadTreeUri = treeUri) }
   }
 
   fun setMaxConcurrent(count: Int) {
-    _uiState.update { it.copy(maxConcurrent = count.coerceIn(1, 32)) }
+    val clamped = count.coerceIn(1, 32)
+    _uiState.update { it.copy(maxConcurrent = clamped) }
+    persistSettings { it.copy(maxConcurrent = clamped) }
   }
 
   fun setDefaultSegments(segments: Int) {
-    _uiState.update { it.copy(defaultSegments = segments.coerceIn(1, 32)) }
+    val clamped = segments.coerceIn(1, 32)
+    _uiState.update { it.copy(defaultSegments = clamped) }
+    persistSettings { it.copy(defaultSegments = clamped) }
   }
 
   fun updateItemSegments(id: String, segments: Int) {
     val clamped = segments.coerceIn(1, 32)
-    _uiState.update { state ->
-      state.copy(
-        items = state.items.map { item -> if (item.id == id) item.copy(segments = clamped) else item }
-      )
-    }
+    viewModelScope.launch { engine.updateSegmentsCount(id, clamped) }
   }
 
   fun togglePauseOnMetered(enabled: Boolean) {
     _uiState.update { it.copy(pauseOnMetered = enabled) }
+    persistSettings { it.copy(pauseOnMetered = enabled) }
   }
 
   fun toggleAutoStartQueue(enabled: Boolean) {
     _uiState.update { it.copy(autoStartQueue = enabled) }
+    persistSettings { it.copy(autoStartQueue = enabled) }
   }
 
   fun toggleScheduler(enabled: Boolean) {
@@ -244,52 +314,53 @@ class DownloadManagerViewModel : ViewModel() {
         expandedMenuSection = if (enabled) MenuSection.SCHEDULER else state.expandedMenuSection,
       )
     }
+    persistSettings { it.copy(schedulerEnabled = enabled) }
   }
 
   fun adjustScheduleStart(deltaMinutes: Int) {
-    _uiState.update { state ->
-      val total =
-        ((state.scheduleStartHour * 60 + state.scheduleStartMinute + deltaMinutes) % 1440 + 1440) %
-          1440
-      state.copy(scheduleStartHour = total / 60, scheduleStartMinute = total % 60)
-    }
+    val state = _uiState.value
+    val total = ((state.scheduleStartHour * 60 + state.scheduleStartMinute + deltaMinutes) % 1440 + 1440) % 1440
+    val h = total / 60
+    val m = total % 60
+    _uiState.update { it.copy(scheduleStartHour = h, scheduleStartMinute = m) }
+    persistSettings { it.copy(scheduleStartHour = h, scheduleStartMinute = m) }
   }
 
   fun adjustScheduleEnd(deltaMinutes: Int) {
-    _uiState.update { state ->
-      val total =
-        ((state.scheduleEndHour * 60 + state.scheduleEndMinute + deltaMinutes) % 1440 + 1440) %
-          1440
-      state.copy(scheduleEndHour = total / 60, scheduleEndMinute = total % 60)
-    }
+    val state = _uiState.value
+    val total = ((state.scheduleEndHour * 60 + state.scheduleEndMinute + deltaMinutes) % 1440 + 1440) % 1440
+    val h = total / 60
+    val m = total % 60
+    _uiState.update { it.copy(scheduleEndHour = h, scheduleEndMinute = m) }
+    persistSettings { it.copy(scheduleEndHour = h, scheduleEndMinute = m) }
   }
 
   fun toggleSpeedLimiter(enabled: Boolean) {
     _uiState.update { state ->
       state.copy(
         speedLimiterEnabled = enabled,
-        expandedMenuSection =
-          if (enabled) MenuSection.SPEED_LIMITER else state.expandedMenuSection,
+        expandedMenuSection = if (enabled) MenuSection.SPEED_LIMITER else state.expandedMenuSection,
       )
     }
+    persistSettings { it.copy(speedLimiterEnabled = enabled) }
   }
 
   fun updateDownloadLimit(value: Int? = null, unit: SpeedUnit? = null) {
-    _uiState.update { state ->
-      val nextUnit = unit ?: state.downloadLimitUnit
-      val maxVal = if (nextUnit == SpeedUnit.KB_S) 50000 else 500
-      val nextValue = (value ?: state.downloadLimitValue).coerceIn(1, maxVal)
-      state.copy(downloadLimitValue = nextValue, downloadLimitUnit = nextUnit)
-    }
+    val state = _uiState.value
+    val nextUnit = unit ?: state.downloadLimitUnit
+    val maxVal = if (nextUnit == SpeedUnit.KB_S) 50000 else 500
+    val nextValue = (value ?: state.downloadLimitValue).coerceIn(1, maxVal)
+    _uiState.update { it.copy(downloadLimitValue = nextValue, downloadLimitUnit = nextUnit) }
+    persistSettings { it.copy(downloadLimitValue = nextValue, downloadLimitUnit = nextUnit) }
   }
 
   fun updateUploadLimit(value: Int? = null, unit: SpeedUnit? = null) {
-    _uiState.update { state ->
-      val nextUnit = unit ?: state.uploadLimitUnit
-      val maxVal = if (nextUnit == SpeedUnit.KB_S) 50000 else 500
-      val nextValue = (value ?: state.uploadLimitValue).coerceIn(1, maxVal)
-      state.copy(uploadLimitValue = nextValue, uploadLimitUnit = nextUnit)
-    }
+    val state = _uiState.value
+    val nextUnit = unit ?: state.uploadLimitUnit
+    val maxVal = if (nextUnit == SpeedUnit.KB_S) 50000 else 500
+    val nextValue = (value ?: state.uploadLimitValue).coerceIn(1, maxVal)
+    _uiState.update { it.copy(uploadLimitValue = nextValue, uploadLimitUnit = nextUnit) }
+    persistSettings { it.copy(uploadLimitValue = nextValue, uploadLimitUnit = nextUnit) }
   }
 
   fun toggleItemSelection(id: String) {
@@ -322,348 +393,108 @@ class DownloadManagerViewModel : ViewModel() {
 
   fun reorderByIds(draggedId: String, targetId: String) {
     if (draggedId == targetId) return
-    _uiState.update { state ->
-      val mutable = state.items.toMutableList()
-      val fromIndex = mutable.indexOfFirst { it.id == draggedId }
-      val toIndex = mutable.indexOfFirst { it.id == targetId }
-      if (fromIndex < 0 || toIndex < 0) return@update state
-      val moved = mutable.removeAt(fromIndex)
-      mutable.add(toIndex, moved)
-      state.copy(
-        items = mutable,
-        sortOption = SortOption.DATE_ADDED,
-        queueOrder = QueueOrderOption.ORDER_ADDED,
-      )
-    }
+    val mutable = _uiState.value.items.map { it.id }.toMutableList()
+    val fromIndex = mutable.indexOf(draggedId)
+    val toIndex = mutable.indexOf(targetId)
+    if (fromIndex < 0 || toIndex < 0) return
+    val moved = mutable.removeAt(fromIndex)
+    mutable.add(toIndex, moved)
+    persistSettings { it.copy(sortOption = SortOption.DATE_ADDED, queueOrder = QueueOrderOption.ORDER_ADDED) }
+    viewModelScope.launch { engine.reorderTasks(mutable) }
   }
 
   fun moveToTop(id: String) {
-    _uiState.update { state ->
-      val mutable = state.items.toMutableList()
-      val idx = mutable.indexOfFirst { it.id == id }
-      if (idx <= 0) return@update state
-      val item = mutable.removeAt(idx)
-      mutable.add(0, item)
-      state.copy(
-        items = mutable,
-        sortOption = SortOption.DATE_ADDED,
-        queueOrder = QueueOrderOption.ORDER_ADDED,
-      )
-    }
+    val mutable = _uiState.value.items.map { it.id }.toMutableList()
+    val idx = mutable.indexOf(id)
+    if (idx <= 0) return
+    mutable.removeAt(idx)
+    mutable.add(0, id)
+    persistSettings { it.copy(sortOption = SortOption.DATE_ADDED, queueOrder = QueueOrderOption.ORDER_ADDED) }
+    viewModelScope.launch { engine.reorderTasks(mutable) }
   }
 
   fun moveToBottom(id: String) {
-    _uiState.update { state ->
-      val mutable = state.items.toMutableList()
-      val idx = mutable.indexOfFirst { it.id == id }
-      if (idx < 0 || idx >= mutable.lastIndex) return@update state
-      val item = mutable.removeAt(idx)
-      mutable.add(item)
-      state.copy(
-        items = mutable,
-        sortOption = SortOption.DATE_ADDED,
-        queueOrder = QueueOrderOption.ORDER_ADDED,
-      )
-    }
+    val mutable = _uiState.value.items.map { it.id }.toMutableList()
+    val idx = mutable.indexOf(id)
+    if (idx < 0 || idx >= mutable.lastIndex) return
+    mutable.removeAt(idx)
+    mutable.add(id)
+    persistSettings { it.copy(sortOption = SortOption.DATE_ADDED, queueOrder = QueueOrderOption.ORDER_ADDED) }
+    viewModelScope.launch { engine.reorderTasks(mutable) }
   }
 
   private fun isTorrentOrMagnet(item: DownloadItemUi): Boolean =
     item.sourceType == DownloadSourceType.TORRENT || item.sourceType == DownloadSourceType.MAGNET
 
-  private fun pauseItem(item: DownloadItemUi): DownloadItemUi {
-    val isTorrent = isTorrentOrMagnet(item)
-    return item.copy(
-      status = DownloadStatus.PAUSED,
-      speedLabel = if (isTorrent) "0 B/s" else "1 KB/s",
-      etaLabel = if (isTorrent) "Paused (swarm)" else "Paused (keep-alive)",
-      isSeeding = false,
-      forceStarted = false,
-    )
-  }
-
-  private fun stopItem(item: DownloadItemUi): DownloadItemUi =
-    if (item.status == DownloadStatus.COMPLETED && isTorrentOrMagnet(item)) {
-      item.copy(
-        isSeeding = false,
-        forceStarted = false,
-        speedLabel = "Done",
-        etaLabel = "Completed",
-        statusNote = null,
-      )
-    } else {
-      item.copy(
-        status = DownloadStatus.STOPPED,
-        speedLabel = "0 B/s",
-        etaLabel = "Stopped",
-        isSeeding = false,
-        forceStarted = false,
-      )
-    }
-
-  private fun startCompletedTorrentSeeding(item: DownloadItemUi, forceStart: Boolean): DownloadItemUi =
-    item.copy(
-      status = DownloadStatus.COMPLETED,
-      isSeeding = true,
-      forceStarted = forceStart,
-      speedLabel = if (forceStart) "↑ 220 KB/s" else "↑ 180 KB/s",
-      etaLabel = if (forceStart) "Seeding (Force)" else "Seeding",
-      statusNote = if (forceStart) "Bypassing scheduler window" else null,
-    )
-
   fun toggleItemStatusUi(id: String) {
-    _uiState.update { state ->
-      val updated =
-        state.items.map { item ->
-          if (item.id != id) {
-            item
-          } else {
-            when (item.status) {
-              DownloadStatus.DOWNLOADING -> pauseItem(item)
-              DownloadStatus.PAUSED,
-              DownloadStatus.STOPPED,
-              DownloadStatus.QUEUED,
-              DownloadStatus.FAILED ->
-                item.copy(
-                  status = DownloadStatus.DOWNLOADING,
-                  speedLabel = "3.4 MB/s",
-                  etaLabel = "2m 10s",
-                  isSeeding = false,
-                  forceStarted = false,
-                  statusNote = null,
-                )
-              DownloadStatus.COMPLETED ->
-                if (isTorrentOrMagnet(item)) {
-                  if (item.isSeeding) stopItem(item) else startCompletedTorrentSeeding(item, forceStart = false)
-                } else {
-                  item
-                }
-            }
+    val item = _uiState.value.items.firstOrNull { it.id == id } ?: return
+    viewModelScope.launch {
+      when (item.status) {
+        DownloadStatus.DOWNLOADING -> engine.pauseTask(id)
+        DownloadStatus.PAUSED,
+        DownloadStatus.STOPPED,
+        DownloadStatus.QUEUED,
+        DownloadStatus.FAILED -> engine.startTask(id, forceStart = false)
+        DownloadStatus.COMPLETED ->
+          if (isTorrentOrMagnet(item)) {
+            if (item.isSeeding) engine.stopTask(id) else engine.startTask(id, forceStart = false)
           }
-        }
-      state.copy(items = updated)
+      }
     }
   }
 
   fun pauseIdUi(id: String) {
-    _uiState.update { state ->
-      val updated =
-        state.items.map { item ->
-          if (item.id == id && item.status == DownloadStatus.DOWNLOADING) pauseItem(item) else item
-        }
-      state.copy(items = updated)
-    }
+    viewModelScope.launch { engine.pauseTask(id) }
   }
 
   fun stopIdUi(id: String) {
-    _uiState.update { state ->
-      val updated =
-        state.items.map { item ->
-          if (
-            item.id == id &&
-              (item.status == DownloadStatus.DOWNLOADING ||
-                item.status == DownloadStatus.PAUSED ||
-                (item.status == DownloadStatus.COMPLETED && item.isSeeding))
-          ) {
-            stopItem(item)
-          } else {
-            item
-          }
-        }
-      state.copy(items = updated)
-    }
+    viewModelScope.launch { engine.stopTask(id) }
   }
 
   fun startSelectedUi(forceStart: Boolean = false) {
-    _uiState.update { state ->
-      val selected = state.selectedIds
-      if (selected.isEmpty()) return@update state
-      val updated =
-        state.items.map { item ->
-          if (item.id !in selected) {
-            item
-          } else if (item.status == DownloadStatus.COMPLETED) {
-            if (isTorrentOrMagnet(item)) {
-              startCompletedTorrentSeeding(item, forceStart = forceStart)
-            } else {
-              item
-            }
-          } else {
-            item.copy(
-              status = DownloadStatus.DOWNLOADING,
-              speedLabel = if (forceStart) "3.8 MB/s" else "3.2 MB/s",
-              etaLabel = if (forceStart) "Force started" else "2m 45s",
-              isSeeding = false,
-              forceStarted = forceStart,
-              statusNote = if (forceStart) "Bypassing scheduler window" else null,
-            )
-          }
-        }
-      state.copy(items = updated)
+    val selected = _uiState.value.selectedIds.toList()
+    if (selected.isEmpty()) return
+    viewModelScope.launch {
+      selected.forEach { id -> engine.startTask(id, forceStart = forceStart) }
     }
   }
 
   fun forceStartIdUi(id: String) {
-    _uiState.update { state ->
-      val updated =
-        state.items.map { item ->
-          if (item.id != id) {
-            item
-          } else if (item.status == DownloadStatus.COMPLETED) {
-            if (isTorrentOrMagnet(item)) {
-              startCompletedTorrentSeeding(item, forceStart = true)
-            } else {
-              item
-            }
-          } else {
-            item.copy(
-              status = DownloadStatus.DOWNLOADING,
-              speedLabel = "3.8 MB/s",
-              etaLabel = "Force started",
-              isSeeding = false,
-              forceStarted = true,
-              statusNote = "Bypassing scheduler window",
-            )
-          }
-        }
-      state.copy(items = updated)
-    }
+    viewModelScope.launch { engine.startTask(id, forceStart = true) }
   }
 
   fun pauseSelectedUi() {
-    _uiState.update { state ->
-      val selected = state.selectedIds
-      if (selected.isEmpty()) return@update state
-      val updated =
-        state.items.map { item ->
-          if (item.id in selected && item.status == DownloadStatus.DOWNLOADING) {
-            pauseItem(item)
-          } else {
-            item
-          }
-        }
-      state.copy(items = updated)
+    val selected = _uiState.value.selectedIds.toList()
+    if (selected.isEmpty()) return
+    viewModelScope.launch {
+      selected.forEach { id -> engine.pauseTask(id) }
     }
   }
 
   fun stopSelectedUi() {
-    _uiState.update { state ->
-      val selected = state.selectedIds
-      if (selected.isEmpty()) return@update state
-      val updated =
-        state.items.map { item ->
-          if (
-            item.id in selected &&
-              (item.status == DownloadStatus.DOWNLOADING ||
-                item.status == DownloadStatus.PAUSED ||
-                (item.status == DownloadStatus.COMPLETED && item.isSeeding))
-          ) {
-            stopItem(item)
-          } else {
-            item
-          }
-        }
-      state.copy(items = updated)
+    val selected = _uiState.value.selectedIds.toList()
+    if (selected.isEmpty()) return
+    viewModelScope.launch {
+      selected.forEach { id -> engine.stopTask(id) }
     }
   }
 
   fun startAllUi() {
-    _uiState.update { state ->
-      var activeSlots = state.items.count { it.status == DownloadStatus.DOWNLOADING }
-      val updated =
-        state.items.map { item ->
-          if (
-            item.status == DownloadStatus.PAUSED ||
-              item.status == DownloadStatus.STOPPED ||
-              item.status == DownloadStatus.QUEUED ||
-              item.status == DownloadStatus.FAILED
-          ) {
-            if (activeSlots < state.maxConcurrent) {
-              activeSlots++
-              item.copy(
-                status = DownloadStatus.DOWNLOADING,
-                speedLabel = "2.6 MB/s",
-                etaLabel = "4m 15s",
-                isSeeding = false,
-                forceStarted = false,
-                statusNote = null,
-              )
-            } else {
-              item.copy(
-                status = DownloadStatus.QUEUED,
-                speedLabel = "0 B/s",
-                etaLabel = "Queued",
-                isSeeding = false,
-                forceStarted = false,
-                statusNote = null,
-              )
-            }
-          } else {
-            item
-          }
-        }
-      state.copy(items = updated)
-    }
+    viewModelScope.launch { engine.startAllEligible() }
   }
 
   fun stopAllUi() {
-    _uiState.update { state ->
-      val updated =
-        state.items.map { item ->
-          if (
-            item.status == DownloadStatus.DOWNLOADING ||
-              item.status == DownloadStatus.PAUSED ||
-              (item.status == DownloadStatus.COMPLETED && item.isSeeding)
-          ) {
-            stopItem(item)
-          } else {
-            item
-          }
-        }
-      state.copy(items = updated)
-    }
+    viewModelScope.launch { engine.stopAllActive() }
   }
 
   fun redownloadIdsUi(targetIds: Set<String>) {
     if (targetIds.isEmpty()) return
-    _uiState.update { state ->
-      val updated =
-        state.items.map { item ->
-          if (item.id in targetIds) {
-            item.copy(
-              status = DownloadStatus.DOWNLOADING,
-              downloadedLabel = "0 B",
-              progress = 0f,
-              speedLabel = "0 B/s",
-              etaLabel = "Starting...",
-              isSeeding = false,
-              forceStarted = false,
-              statusNote = null,
-            )
-          } else {
-            item
-          }
-        }
-      state.copy(items = updated)
-    }
+    viewModelScope.launch { engine.redownload(targetIds) }
   }
 
   fun forceRecheckIdsUi(targetIds: Set<String>) {
     if (targetIds.isEmpty()) return
-    _uiState.update { state ->
-      val updated =
-        state.items.map { item ->
-          if (
-            item.id in targetIds &&
-              (item.sourceType == DownloadSourceType.TORRENT ||
-                item.sourceType == DownloadSourceType.MAGNET)
-          ) {
-            item.copy(statusNote = "Piece integrity rechecked · 100% verified")
-          } else {
-            item
-          }
-        }
-      state.copy(items = updated)
-    }
+    viewModelScope.launch { engine.forceRecheck(targetIds) }
   }
 
   fun toggleTorrentFile(itemId: String, fileId: String) {
@@ -697,30 +528,14 @@ class DownloadManagerViewModel : ViewModel() {
   }
 
   private fun updateTorrentFiles(itemId: String, transform: (List<TorrentFileUi>) -> List<TorrentFileUi>) {
-    _uiState.update { state ->
-      val updated =
-        state.items.map { item ->
-          if (item.id == itemId) item.copy(torrentFiles = transform(item.torrentFiles)) else item
-        }
-      state.copy(items = updated)
-    }
+    val item = _uiState.value.items.firstOrNull { it.id == itemId } ?: return
+    val nextFiles = transform(item.torrentFiles)
+    viewModelScope.launch { engine.updateTorrentFilesSelection(itemId, nextFiles) }
   }
 
   fun removeIdsUi(targetIds: Set<String>) {
     if (targetIds.isEmpty()) return
-    _uiState.update { state ->
-      state.copy(
-        items = state.items.filterNot { it.id in targetIds },
-        selectedIds = state.selectedIds - targetIds,
-        inspectedItemId = if (state.inspectedItemId in targetIds) null else state.inspectedItemId,
-        activeDialog =
-          if (state.activeDialog == ActiveDialog.ITEM_DETAILS && state.inspectedItemId in targetIds) {
-            ActiveDialog.NONE
-          } else {
-            state.activeDialog
-          },
-      )
-    }
+    viewModelScope.launch { engine.removeTasks(targetIds, deleteFiles = false) }
   }
 
   fun openDeleteWithFilesDialog(targetIds: Set<String>) {
@@ -731,48 +546,49 @@ class DownloadManagerViewModel : ViewModel() {
   }
 
   fun confirmDeleteWithFiles() {
-    _uiState.update { state ->
-      val targets = state.deleteWithFilesTargetIds
-      state.copy(
-        items = state.items.filterNot { it.id in targets },
-        selectedIds = state.selectedIds - targets,
-        deleteWithFilesTargetIds = emptySet(),
-        inspectedItemId = if (state.inspectedItemId in targets) null else state.inspectedItemId,
-        activeDialog = ActiveDialog.NONE,
-      )
+    val targets = _uiState.value.deleteWithFilesTargetIds
+    _uiState.update { it.copy(deleteWithFilesTargetIds = emptySet(), activeDialog = ActiveDialog.NONE) }
+    if (targets.isNotEmpty()) {
+      viewModelScope.launch { engine.removeTasks(targets, deleteFiles = true) }
     }
   }
 
   fun openChangeLocationDialog(targetIds: Set<String>) {
     if (targetIds.isEmpty()) return
     _uiState.update { state ->
-      val firstPath =
-        state.items.firstOrNull { it.id in targetIds }?.savePath ?: state.defaultDownloadFolder
+      val firstPath = state.items.firstOrNull { it.id in targetIds }?.savePath ?: state.defaultDownloadFolder
       state.copy(
         changeLocationTargetIds = targetIds,
         changeLocationDraft = firstPath,
+        changeLocationTreeUriDraft = state.defaultDownloadTreeUri,
         activeDialog = ActiveDialog.CHANGE_LOCATION,
       )
     }
   }
 
-  fun updateChangeLocationDraft(path: String) {
-    _uiState.update { it.copy(changeLocationDraft = path) }
+  fun updateChangeLocationDraft(path: String, treeUri: String? = null) {
+    _uiState.update {
+      it.copy(
+        changeLocationDraft = path,
+        changeLocationTreeUriDraft = treeUri ?: it.changeLocationTreeUriDraft,
+      )
+    }
   }
 
   fun confirmChangeLocation() {
-    _uiState.update { state ->
-      val targets = state.changeLocationTargetIds
-      val newPath = state.changeLocationDraft.trim().ifEmpty { state.defaultDownloadFolder }
-      val updated =
-        state.items.map { item ->
-          if (item.id in targets) item.copy(savePath = newPath) else item
-        }
-      state.copy(
-        items = updated,
+    val state = _uiState.value
+    val targets = state.changeLocationTargetIds
+    val newPath = state.changeLocationDraft.trim().ifEmpty { state.defaultDownloadFolder }
+    val newTreeUri = state.changeLocationTreeUriDraft
+    _uiState.update {
+      it.copy(
         changeLocationTargetIds = emptySet(),
+        changeLocationTreeUriDraft = null,
         activeDialog = ActiveDialog.NONE,
       )
+    }
+    if (targets.isNotEmpty()) {
+      viewModelScope.launch { engine.updateLocation(targets, newPath, newTreeUri) }
     }
   }
 
@@ -792,23 +608,11 @@ class DownloadManagerViewModel : ViewModel() {
   }
 
   fun confirmEditTrackers() {
-    _uiState.update { state ->
-      val itemId = state.editTrackersItemId ?: return@update state
-      val cleaned =
-        state.editTrackersDraft
-          .lines()
-          .map { it.trim() }
-          .filter { it.isNotEmpty() }
-      val updated =
-        state.items.map { item ->
-          if (item.id == itemId) item.copy(trackers = cleaned) else item
-        }
-      state.copy(
-        items = updated,
-        editTrackersItemId = null,
-        activeDialog = ActiveDialog.NONE,
-      )
-    }
+    val state = _uiState.value
+    val itemId = state.editTrackersItemId ?: return
+    val cleaned = state.editTrackersDraft.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    _uiState.update { it.copy(editTrackersItemId = null, activeDialog = ActiveDialog.NONE) }
+    viewModelScope.launch { engine.updateTrackers(itemId, cleaned) }
   }
 
   fun openDialog(dialog: ActiveDialog) {
@@ -844,72 +648,56 @@ class DownloadManagerViewModel : ViewModel() {
   }
 
   fun confirmAddLinks(startImmediately: Boolean) {
-    _uiState.update { state ->
-      val tokens = parseMixedLinks(state.addLinksDraft)
-      val entries =
-        if (tokens.isEmpty()) {
-          listOf("https://cdn.example.org/release-archive-${nextSampleCounter}.tar.zst")
-        } else {
-          tokens
-        }
+    val state = _uiState.value
+    val entries = parseMixedLinks(state.addLinksDraft)
+    if (entries.isEmpty()) return
 
-      val newItems =
-        entries.map { raw ->
-          val idx = nextSampleCounter++
+    val minSort = (state.items.minOfOrNull { it.hashCode() } ?: 0)
+    val baseSortOrder = -state.items.size - entries.size
+    val defaultSegments = state.addSegmentsDraft.coerceIn(1, 32)
+    val defaultFolder = state.defaultDownloadFolder
+    val defaultTreeUri = state.defaultDownloadTreeUri
+
+    _uiState.update { it.copy(activeDialog = ActiveDialog.NONE, addLinksDraft = "") }
+
+    viewModelScope.launch(Dispatchers.IO) {
+      val entities =
+        entries.mapIndexed { idx, raw ->
+          val taskId = UUID.randomUUID().toString()
           val sourceType = detectSourceType(raw)
-          val fileName = extractDisplayName(raw, sourceType, idx)
-          val host = extractSourceHost(raw, sourceType)
-          val status = if (startImmediately) DownloadStatus.DOWNLOADING else DownloadStatus.QUEUED
-          val speed = "0 B/s"
-          val eta = if (startImmediately) "Starting..." else "Queued"
-          val isTorrent = sourceType == DownloadSourceType.TORRENT || sourceType == DownloadSourceType.MAGNET
-          val defaultTrackers =
-            if (isTorrent) listOf("udp://tracker.opentrackr.org:1337/announce") else emptyList()
-          val defaultTorrentFiles =
-            if (isTorrent) {
-              val root = fileName.removeSuffix(".torrent")
-              listOf(
-                TorrentFileUi("f-$idx-1", "$root/README.txt", "8.4 KB", true),
-                TorrentFileUi("f-$idx-2", "$root/payload/archive-part1.bin", "124.0 MB", true),
-                TorrentFileUi("f-$idx-3", "$root/payload/archive-part2.bin", "60.0 MB", true),
-                TorrentFileUi("f-$idx-4", "$root/checksums/sha256.txt", "1.2 KB", true),
-              )
+          val resolvedName =
+            if (raw.startsWith("content://")) {
+              DownloadStorageHelper.resolveUriDisplayName(appContext, Uri.parse(raw))
+                ?: extractDisplayName(raw, sourceType, idx + 1)
             } else {
-              emptyList()
+              extractDisplayName(raw, sourceType, idx + 1)
             }
-
-          DownloadItemUi(
-            id = "dl-$idx",
-            fileName = fileName,
+          val host = extractSourceHost(raw, sourceType)
+          DownloadTaskEntity(
+            id = taskId,
+            sortOrder = baseSortOrder + idx + minSort.coerceAtMost(0) * 0,
+            fileName = resolvedName,
             sourceHost = host,
             sourceUrl = raw,
-            savePath = state.defaultDownloadFolder,
             sourceType = sourceType,
-            status = status,
-            downloadedLabel = "0 B",
-            totalLabel = "184.0 MB",
-            totalBytesApprox = 184L,
-            progress = 0f,
-            speedLabel = speed,
-            etaLabel = eta,
-            segments = state.addSegmentsDraft,
-            trackers = defaultTrackers,
-            torrentFiles = defaultTorrentFiles,
+            status = if (startImmediately) DownloadStatus.DOWNLOADING else DownloadStatus.QUEUED,
+            savePath = defaultFolder,
+            saveTreeUri = defaultTreeUri,
+            downloadedBytes = 0L,
+            totalBytes = 0L,
+            segments = defaultSegments,
+            trackersJson = "[]",
+            statusNote = if (startImmediately) "Connecting..." else null,
+            createdAtMs = System.currentTimeMillis() + idx,
           )
         }
-
-      state.copy(
-        items = newItems + state.items,
-        activeDialog = ActiveDialog.NONE,
-        addLinksDraft = "",
-      )
+      engine.addTasks(entities, startImmediately = startImmediately)
     }
   }
 
-  fun resetSampleListUi() {
+  fun refreshQueueAndResetFilters() {
     _uiState.update {
       it.copy(
-        items = SampleDownloadItems.initial,
         selectedIds = emptySet(),
         statusFilter = StatusFilter.ALL,
         searchQuery = "",
@@ -917,6 +705,14 @@ class DownloadManagerViewModel : ViewModel() {
         queueOrder = QueueOrderOption.ORDER_ADDED,
       )
     }
+    persistSettings {
+      it.copy(
+        statusFilter = StatusFilter.ALL,
+        sortOption = SortOption.DATE_ADDED,
+        queueOrder = QueueOrderOption.ORDER_ADDED,
+      )
+    }
+    engine.scheduleReconcile()
   }
 
   companion object {
@@ -925,7 +721,13 @@ class DownloadManagerViewModel : ViewModel() {
         .split('\n', '\r', ';')
         .flatMap { line -> line.trim().split(Regex("\\s+")) }
         .map { it.trim().trim(',') }
-        .filter { it.isNotEmpty() }
+        .filter {
+          it.startsWith("http://", ignoreCase = true) ||
+            it.startsWith("https://", ignoreCase = true) ||
+            it.startsWith("magnet:", ignoreCase = true) ||
+            it.startsWith("content://", ignoreCase = true) ||
+            it.startsWith("file://", ignoreCase = true)
+        }
 
     fun detectSourceType(link: String): DownloadSourceType {
       val lower = link.lowercase()
@@ -933,7 +735,6 @@ class DownloadManagerViewModel : ViewModel() {
         lower.startsWith("magnet:") -> DownloadSourceType.MAGNET
         lower.endsWith(".torrent") ||
           lower.contains(".torrent?") ||
-          lower.contains("/torrent") ||
           lower.startsWith("content://") -> DownloadSourceType.TORRENT
         else -> DownloadSourceType.HTTP
       }
@@ -952,7 +753,10 @@ class DownloadManagerViewModel : ViewModel() {
         val hash = raw.substringAfter("btih:", "").substringBefore('&').take(10)
         return if (hash.isNotEmpty()) "magnet-$hash.torrent" else "magnet-transfer-$fallbackIndex"
       }
-      val segment = raw.substringBefore('?').substringAfterLast('/').trim()
+      val segment =
+        runCatching {
+          URLDecoder.decode(raw.substringBefore('?').substringAfterLast('/').trim(), "UTF-8")
+        }.getOrDefault(raw.substringBefore('?').substringAfterLast('/').trim())
       return segment.ifEmpty {
         if (type == DownloadSourceType.TORRENT) "package-$fallbackIndex.torrent"
         else "download-$fallbackIndex.bin"
@@ -961,10 +765,10 @@ class DownloadManagerViewModel : ViewModel() {
 
     private fun extractSourceHost(raw: String, type: DownloadSourceType): String {
       if (type == DownloadSourceType.MAGNET) return "Magnet / DHT Swarm"
-      if (raw.startsWith("content://")) return "Local .torrent file"
+      if (raw.startsWith("content://") || raw.startsWith("file://")) return "Local .torrent file"
       val cleaned = raw.removePrefix("https://").removePrefix("http://").removePrefix("ftp://")
       val host = cleaned.substringBefore('/').trim()
-      return host.ifEmpty { "local.torrent" }
+      return host.ifEmpty { "direct" }
     }
   }
 }
