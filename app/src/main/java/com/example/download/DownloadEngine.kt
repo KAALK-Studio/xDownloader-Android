@@ -16,10 +16,14 @@ import com.example.data.formatTransferRate
 import com.example.ui.model.DownloadItemUi
 import com.example.ui.model.DownloadSourceType
 import com.example.ui.model.DownloadStatus
+import com.example.ui.model.SpeedMonitorHistory
+import com.example.ui.model.SpeedSamplePoint
 import com.example.ui.model.SpeedUnit
 import com.example.ui.model.TorrentFileUi
 import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,7 +46,14 @@ data class GlobalSpeedSnapshot(
   val totalDownloadBps: Long = 0L,
   val totalUploadBps: Long = 0L,
   val perTask: Map<String, LiveTransferMetrics> = emptyMap(),
+  val speedHistory: SpeedMonitorHistory = SpeedMonitorHistory(),
 )
+
+enum class MetadataPrefetchResult {
+  READY,
+  STILL_DOWNLOADING,
+  TIMED_OUT,
+}
 
 /**
  * Application-scoped download engine coordinating:
@@ -53,7 +64,8 @@ data class GlobalSpeedSnapshot(
  * - Android Foreground Service lifecycle while transfers or seeding run
  */
 class DownloadEngine private constructor(private val appContext: Context) {
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val exceptionHandler = CoroutineExceptionHandler { _, _ -> }
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
   val repository: DownloadRepository = DownloadRepository(AppDatabase.getInstance(appContext).downloadDao())
 
   private val httpRateLimiter = TokenBucketRateLimiter()
@@ -70,7 +82,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
       onTorrentFinishedCallback = { taskId, totalBytes, exportedUris ->
         val task = repository.getTask(taskId) ?: return@TorrentEngine
         val mergedExports = (StringListJson.decode(task.exportedUrisJson) + exportedUris).distinct()
-        repository.upsertTask(
+        repository.updateTask(
           task.copy(
             status = DownloadStatus.COMPLETED,
             downloadedBytes = totalBytes,
@@ -115,7 +127,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
         val exports =
           if (exportedUri != null) (StringListJson.decode(task.exportedUrisJson) + exportedUri).distinct()
           else StringListJson.decode(task.exportedUrisJson)
-        repository.upsertTask(
+        repository.updateTask(
           task.copy(
             status = DownloadStatus.COMPLETED,
             downloadedBytes = totalBytes,
@@ -143,8 +155,10 @@ class DownloadEngine private constructor(private val appContext: Context) {
         liveMetricsMap.remove(taskId)
         val current = repository.getTask(taskId) ?: return@HttpDownloadRunner
         val localTorrent = DownloadStorageHelper.torrentFileForTask(appContext, taskId)
-        localTorrent.parentFile?.mkdirs()
-        localTorrent.writeBytes(torrentBytes)
+        runCatching {
+          localTorrent.parentFile?.mkdirs()
+          localTorrent.writeBytes(torrentBytes)
+        }
         val updated =
           torrentEngine.prepareTorrentTaskFromSource(
             current.copy(
@@ -153,7 +167,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
               torrentFilePath = localTorrent.absolutePath,
             )
           )
-        repository.upsertTask(updated)
+        repository.updateTask(updated)
         torrentEngine.startOrResume(updated, startPaused = false)
         scheduleReconcile()
       },
@@ -182,66 +196,100 @@ class DownloadEngine private constructor(private val appContext: Context) {
       reconcileQueueNow()
     }
 
-    // 500ms telemetry, torrent polling, scheduler, and metered-network coordinator tick
+    // 500ms telemetry, torrent polling, 8s moving-average speed history, scheduler, and network guard tick
     scope.launch {
       var tickCount = 0
-      while (isActive) {
-        val tasks = repository.getAllTasks().map { it.task }
-        var totalDl = 0L
-        var totalUl = 0L
+      val windowSamples = 16 // 16 * 500ms = 8 seconds rolling average
+      val maxChartPoints = 60 // 30 seconds timeline
+      val rawDlWindow = ArrayDeque<Long>(windowSamples)
+      val rawUlWindow = ArrayDeque<Long>(windowSamples)
+      val chartHistory = ArrayDeque<SpeedSamplePoint>(maxChartPoints)
 
-        tasks.forEach { task ->
-          val isTorrent = task.sourceType != DownloadSourceType.HTTP
-          if (isTorrent && (task.status == DownloadStatus.DOWNLOADING || task.isSeeding)) {
-            val stats = torrentEngine.queryLiveStats(task)
-            if (stats != null) {
-              totalDl += stats.downloadBps
-              totalUl += stats.uploadBps
-              liveMetricsMap[task.id] =
-                LiveTransferMetrics(
-                  downloadedBytes = stats.downloadedBytes,
-                  totalBytes = stats.totalBytes,
-                  downloadSpeedBps = stats.downloadBps,
-                  uploadSpeedBps = stats.uploadBps,
-                  note = stats.stateNote,
-                )
-              if (tickCount % 3 == 0) {
-                if (
-                  stats.downloadedBytes != task.downloadedBytes ||
-                    (stats.totalBytes > 0L && stats.totalBytes != task.totalBytes) ||
-                    stats.stateNote != task.statusNote
-                ) {
-                  repository.upsertTask(
-                    task.copy(
-                      downloadedBytes = stats.downloadedBytes,
-                      totalBytes = if (stats.totalBytes > 0L) stats.totalBytes else task.totalBytes,
-                      statusNote = stats.stateNote ?: task.statusNote,
-                    )
+      while (isActive) {
+        try {
+          val tasks = repository.getAllTasks().map { it.task }
+          var totalDl = 0L
+          var totalUl = 0L
+
+          tasks.forEach { task ->
+            val isTorrent = task.sourceType != DownloadSourceType.HTTP
+            if (isTorrent && (task.status == DownloadStatus.DOWNLOADING || task.isSeeding)) {
+              val stats = torrentEngine.queryLiveStats(task)
+              if (stats != null) {
+                totalDl += stats.downloadBps
+                totalUl += stats.uploadBps
+                liveMetricsMap[task.id] =
+                  LiveTransferMetrics(
+                    downloadedBytes = stats.downloadedBytes,
+                    totalBytes = stats.totalBytes,
+                    downloadSpeedBps = stats.downloadBps,
+                    uploadSpeedBps = stats.uploadBps,
+                    note = stats.stateNote,
                   )
+                if (tickCount % 3 == 0) {
+                  val targetTotal = if (stats.totalBytes > 0L) stats.totalBytes else task.totalBytes
+                  val targetNote = stats.stateNote ?: task.statusNote
+                  if (
+                    stats.downloadedBytes != task.downloadedBytes ||
+                      targetTotal != task.totalBytes ||
+                      targetNote != task.statusNote
+                  ) {
+                    repository.updateTaskProgress(
+                      id = task.id,
+                      downloadedBytes = stats.downloadedBytes,
+                      totalBytes = targetTotal,
+                      statusNote = targetNote,
+                    )
+                  }
                 }
               }
-            }
-          } else if (task.status == DownloadStatus.DOWNLOADING && !isTorrent) {
-            val metrics = liveMetricsMap[task.id]
-            if (metrics != null) {
-              totalDl += metrics.downloadSpeedBps
-            } else {
-              totalDl += httpRunner.getSpeedBps(task.id)
+            } else if (task.status == DownloadStatus.DOWNLOADING && !isTorrent) {
+              val metrics = liveMetricsMap[task.id]
+              if (metrics != null) {
+                totalDl += metrics.downloadSpeedBps
+              } else {
+                totalDl += httpRunner.getSpeedBps(task.id)
+              }
             }
           }
-        }
 
-        _speedSnapshot.value =
-          GlobalSpeedSnapshot(
-            totalDownloadBps = totalDl,
-            totalUploadBps = totalUl,
-            perTask = liveMetricsMap.toMap(),
-          )
+          if (rawDlWindow.size >= windowSamples) rawDlWindow.removeFirst()
+          if (rawUlWindow.size >= windowSamples) rawUlWindow.removeFirst()
+          rawDlWindow.addLast(totalDl)
+          rawUlWindow.addLast(totalUl)
 
-        if (tickCount % 4 == 0) {
-          reconcileQueueNow()
+          val avgDl = rawDlWindow.sum() / rawDlWindow.size.coerceAtLeast(1)
+          val avgUl = rawUlWindow.sum() / rawUlWindow.size.coerceAtLeast(1)
+
+          if (chartHistory.size >= maxChartPoints) chartHistory.removeFirst()
+          chartHistory.addLast(SpeedSamplePoint(avgDownloadBps = avgDl, avgUploadBps = avgUl))
+
+          val pointsList = chartHistory.toList()
+          val peakScale = computeNiceSpeedScale(pointsList)
+
+          _speedSnapshot.value =
+            GlobalSpeedSnapshot(
+              totalDownloadBps = totalDl,
+              totalUploadBps = totalUl,
+              perTask = liveMetricsMap.toMap(),
+              speedHistory =
+                SpeedMonitorHistory(
+                  currentAvgDownloadBps = avgDl,
+                  currentAvgUploadBps = avgUl,
+                  peakScaleBps = peakScale,
+                  points = pointsList,
+                ),
+            )
+
+          if (tickCount % 4 == 0) {
+            reconcileQueueNow()
+          }
+          tickCount++
+        } catch (ce: CancellationException) {
+          throw ce
+        } catch (_: Throwable) {
+          // Keep telemetry and queue reconciler alive across transient failures
         }
-        tickCount++
         delay(500L)
       }
     }
@@ -274,11 +322,129 @@ class DownloadEngine private constructor(private val appContext: Context) {
     return value.toLong().coerceAtLeast(1L) * multiplier
   }
 
-  suspend fun addTasks(newTasks: List<DownloadTaskEntity>, startImmediately: Boolean) {
+  fun parseTorrentBytes(bytes: ByteArray): ParsedTorrentData? =
+    torrentEngine.parseTorrentBytes(bytes)
+
+  suspend fun fetchMagnetMetadata(magnetUri: String, timeoutSeconds: Int = 25): ParsedTorrentData? =
+    torrentEngine.fetchMagnetMetadata(magnetUri, timeoutSeconds)
+
+  suspend fun prefetchTaskMetadata(taskId: String): MetadataPrefetchResult {
+    val task = repository.getTask(taskId) ?: return MetadataPrefetchResult.TIMED_OUT
+    if (task.sourceType == DownloadSourceType.HTTP) return MetadataPrefetchResult.TIMED_OUT
+    if (repository.getTorrentFiles(taskId).isNotEmpty()) return MetadataPrefetchResult.READY
+
+    if (torrentEngine.syncMetadataFromActiveHandle(task)) {
+      return MetadataPrefetchResult.READY
+    }
+
+    if (task.sourceType == DownloadSourceType.TORRENT) {
+      val updated = runCatching { torrentEngine.prepareTorrentTaskFromSource(task) }.getOrDefault(task)
+      repository.upsertTask(updated)
+      return if (repository.getTorrentFiles(taskId).isNotEmpty()) {
+        MetadataPrefetchResult.READY
+      } else if (updated.status == DownloadStatus.DOWNLOADING || torrentEngine.hasActiveHandle(updated)) {
+        MetadataPrefetchResult.STILL_DOWNLOADING
+      } else {
+        MetadataPrefetchResult.TIMED_OUT
+      }
+    }
+
+    // If this magnet already has an active transfer in SessionManager, never invoke fetchMagnet()
+    // (which would conflict with the running infoHash and time out). Wait briefly for the live handle instead.
+    if (torrentEngine.hasActiveHandle(task) || task.status == DownloadStatus.DOWNLOADING) {
+      repeat(30) {
+        if (repository.getTorrentFiles(taskId).isNotEmpty()) {
+          return MetadataPrefetchResult.READY
+        }
+        val current = repository.getTask(taskId) ?: return MetadataPrefetchResult.TIMED_OUT
+        if (torrentEngine.syncMetadataFromActiveHandle(current)) {
+          return MetadataPrefetchResult.READY
+        }
+        if (current.status != DownloadStatus.DOWNLOADING && !torrentEngine.hasActiveHandle(current)) {
+          return@repeat
+        }
+        delay(500L)
+      }
+      val latestAfterWait = repository.getTask(taskId)
+      if (
+        latestAfterWait != null &&
+          (latestAfterWait.status == DownloadStatus.DOWNLOADING ||
+            torrentEngine.hasActiveHandle(latestAfterWait))
+      ) {
+        return MetadataPrefetchResult.STILL_DOWNLOADING
+      }
+    }
+
+    val parsed = torrentEngine.fetchMagnetMetadata(task.sourceUrl, timeoutSeconds = 25)
+    if (parsed == null) {
+      val current = repository.getTask(taskId)
+      if (current != null && (torrentEngine.syncMetadataFromActiveHandle(current) || repository.getTorrentFiles(taskId).isNotEmpty())) {
+        return MetadataPrefetchResult.READY
+      }
+      if (current != null && (current.status == DownloadStatus.DOWNLOADING || torrentEngine.hasActiveHandle(current))) {
+        return MetadataPrefetchResult.STILL_DOWNLOADING
+      }
+      return MetadataPrefetchResult.TIMED_OUT
+    }
+
+    val latestTask = repository.getTask(taskId) ?: return MetadataPrefetchResult.TIMED_OUT
+    val torrentFile = DownloadStorageHelper.torrentFileForTask(appContext, taskId)
+    runCatching {
+      torrentFile.parentFile?.mkdirs()
+      torrentFile.writeBytes(parsed.bencodedBytes)
+    }
+
+    val existingSelections = repository.getTorrentFiles(taskId).associate { it.fileIndex to it.selected }
+    val fileEntities =
+      parsed.files.map { entry ->
+        TorrentFileEntity(
+          taskId = taskId,
+          fileIndex = entry.fileIndex,
+          relativePath = entry.relativePath,
+          sizeBytes = entry.sizeBytes,
+          downloadedBytes = 0L,
+          selected = existingSelections[entry.fileIndex] ?: true,
+        )
+      }
+    if (fileEntities.isNotEmpty() && existingSelections.isEmpty()) {
+      repository.replaceTorrentFiles(taskId, fileEntities)
+    }
+    val mergedTrackers =
+      (StringListJson.decode(latestTask.trackersJson) + parsed.trackers)
+        .distinct()
+        .ifEmpty { listOf("udp://tracker.opentrackr.org:1337/announce") }
+    val selectedTotal =
+      repository.getTorrentFiles(taskId).filter { it.selected }.sumOf { it.sizeBytes }
+    repository.upsertTask(
+      latestTask.copy(
+        fileName = parsed.name.ifBlank { latestTask.fileName },
+        infoHash = parsed.infoHashHex.ifEmpty { latestTask.infoHash },
+        torrentFilePath = if (torrentFile.exists()) torrentFile.absolutePath else latestTask.torrentFilePath,
+        totalBytes = if (selectedTotal > 0L) selectedTotal else parsed.totalBytes,
+        trackersJson = StringListJson.encode(mergedTrackers),
+      )
+    )
+    return if (fileEntities.isNotEmpty()) MetadataPrefetchResult.READY else MetadataPrefetchResult.TIMED_OUT
+  }
+
+  suspend fun addTasks(
+    newTasks: List<DownloadTaskEntity>,
+    preselectedFilesByTaskId: Map<String, List<TorrentFileEntity>> = emptyMap(),
+    startImmediately: Boolean,
+  ) {
+    repository.upsertTasks(newTasks)
+    newTasks.forEach { task ->
+      val preselected = preselectedFilesByTaskId[task.id]
+      if (!preselected.isNullOrEmpty()) {
+        repository.replaceTorrentFiles(task.id, preselected)
+      }
+    }
     val prepared =
       newTasks.map { task ->
-        if (task.sourceType != DownloadSourceType.HTTP) {
-          torrentEngine.prepareTorrentTaskFromSource(task)
+        if (task.sourceType != DownloadSourceType.HTTP &&
+          !(task.sourceUrl.startsWith("magnet:", ignoreCase = true) && !task.torrentFilePath.isNullOrBlank())
+        ) {
+          runCatching { torrentEngine.prepareTorrentTaskFromSource(task) }.getOrDefault(task)
         } else {
           task
         }
@@ -461,11 +627,9 @@ class DownloadEngine private constructor(private val appContext: Context) {
   }
 
   suspend fun updateTrackers(taskId: String, trackers: List<String>) {
-    val task = repository.getTask(taskId) ?: return
-    repository.upsertTask(task.copy(trackersJson = StringListJson.encode(trackers)))
-    if (task.sourceType != DownloadSourceType.HTTP) {
-      torrentEngine.updateTrackers(taskId, trackers)
-    }
+    repository.getTask(taskId) ?: return
+    repository.updateTaskTrackers(taskId, StringListJson.encode(trackers))
+    torrentEngine.updateTrackers(taskId, trackers)
   }
 
   suspend fun updateTorrentFilesSelection(taskId: String, files: List<TorrentFileUi>) {
@@ -478,29 +642,41 @@ class DownloadEngine private constructor(private val appContext: Context) {
         val sel = map[uiId] ?: map["f-$taskId-${entity.fileIndex}"] ?: entity.selected
         entity.copy(selected = sel)
       }
+    val newlyEnabled = entities.zip(updated).any { (old, new) -> !old.selected && new.selected }
     repository.replaceTorrentFiles(taskId, updated)
-    torrentEngine.updateFileSelection(taskId, updated)
-    val selectedTotal = updated.filter { it.selected }.sumOf { it.sizeBytes }
+
     val task = repository.getTask(taskId)
-    if (task != null && selectedTotal > 0L) {
-      repository.upsertTask(task.copy(totalBytes = selectedTotal))
+    torrentEngine.updateFileSelection(taskId, updated, taskFallback = task)
+
+    val selectedTotal = updated.filter { it.selected }.sumOf { it.sizeBytes }
+    if (task != null) {
+      repository.updateTaskTotalBytes(taskId, selectedTotal)
+      if (newlyEnabled && task.status == DownloadStatus.COMPLETED && selectedTotal > task.downloadedBytes) {
+        repository.updateTaskStatus(
+          id = taskId,
+          status = DownloadStatus.DOWNLOADING,
+          seeding = false,
+          forced = task.forceStarted,
+          note = null,
+        )
+        torrentEngine.startOrResume(
+          task.copy(status = DownloadStatus.DOWNLOADING, totalBytes = selectedTotal),
+          startPaused = false,
+        )
+        reconcileQueueNow()
+      }
     }
   }
 
   suspend fun updateSegmentsCount(taskId: String, segments: Int) {
-    val task = repository.getTask(taskId) ?: return
-    repository.upsertTask(task.copy(segments = segments.coerceIn(1, 32)))
+    repository.getTask(taskId) ?: return
+    repository.updateTaskSegments(taskId, segments.coerceIn(1, 32))
   }
 
   suspend fun updateLocation(targetIds: Set<String>, savePath: String, saveTreeUri: String?) {
     targetIds.forEach { id ->
       val task = repository.getTask(id) ?: return@forEach
-      repository.upsertTask(
-        task.copy(
-          savePath = savePath,
-          saveTreeUri = saveTreeUri ?: task.saveTreeUri,
-        )
-      )
+      repository.updateTaskLocation(id, savePath, saveTreeUri ?: task.saveTreeUri)
     }
   }
 
@@ -607,24 +783,26 @@ class DownloadEngine private constructor(private val appContext: Context) {
   private fun syncForegroundService(active: Boolean) {
     val intent = Intent(appContext, DownloadForegroundService::class.java)
     if (active) {
-      intent.action = DownloadForegroundService.ACTION_START
-      runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-          appContext.startForegroundService(intent)
-        } else {
-          appContext.startService(intent)
+      if (!DownloadForegroundService.isRunning) {
+        intent.action = DownloadForegroundService.ACTION_START
+        runCatching {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            appContext.startForegroundService(intent)
+          } else {
+            appContext.startService(intent)
+          }
         }
       }
-    } else {
-      intent.action = DownloadForegroundService.ACTION_STOP
-      runCatching { appContext.startService(intent) }
+    } else if (DownloadForegroundService.isRunning) {
+      runCatching { appContext.stopService(intent) }
     }
   }
 
-  private fun isMeteredNetwork(): Boolean {
-    val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-    return cm?.isActiveNetworkMetered == true
-  }
+  private fun isMeteredNetwork(): Boolean =
+    runCatching {
+      val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+      cm?.isActiveNetworkMetered == true
+    }.getOrDefault(false)
 
   private fun isInsideScheduleWindow(settings: AppSettingsEntity): Boolean {
     val cal = Calendar.getInstance()
@@ -699,12 +877,33 @@ class DownloadEngine private constructor(private val appContext: Context) {
             relativePath = tf.relativePath,
             sizeLabel = formatTransferBytes(tf.sizeBytes),
             selected = tf.selected,
+            sizeBytes = tf.sizeBytes,
           )
         },
       isSeeding = entity.isSeeding,
       forceStarted = entity.forceStarted,
       statusNote = live?.note ?: entity.statusNote,
     )
+  }
+
+  private fun computeNiceSpeedScale(points: List<SpeedSamplePoint>): Long {
+    val maxBps = points.maxOfOrNull { maxOf(it.avgDownloadBps, it.avgUploadBps) } ?: 0L
+    val target = (maxBps * 1.15).toLong()
+    val tiers =
+      longArrayOf(
+        131_072L, // 128 KB/s
+        262_144L, // 256 KB/s
+        524_288L, // 512 KB/s
+        1_048_576L, // 1 MB/s
+        2_097_152L, // 2 MB/s
+        5_242_880L, // 5 MB/s
+        10_485_760L, // 10 MB/s
+        26_214_400L, // 25 MB/s
+        52_428_800L, // 50 MB/s
+        104_857_600L, // 100 MB/s
+        262_144_000L, // 250 MB/s
+      )
+    return tiers.firstOrNull { it >= target } ?: maxOf(target, 262_144_000L)
   }
 
   companion object {

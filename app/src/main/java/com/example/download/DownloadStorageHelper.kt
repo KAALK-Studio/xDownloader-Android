@@ -22,6 +22,26 @@ object DownloadStorageHelper {
   fun torrentsDir(context: Context): File =
     File(context.filesDir, "torrents").apply { mkdirs() }
 
+  fun stagedTorrentsDir(context: Context): File =
+    File(context.filesDir, "staged_torrents").apply { mkdirs() }
+
+  fun stagedTorrentFile(context: Context, stagingKey: String): File =
+    File(stagedTorrentsDir(context), "${sanitizeSegment(stagingKey)}.torrent")
+
+  fun magnetPreviewTempDir(context: Context): File =
+    File(context.cacheDir, "magnet_meta").apply { mkdirs() }
+
+  fun cleanupStagedTorrents(context: Context, keepPaths: Set<String> = emptySet()) {
+    runCatching {
+      val dir = stagedTorrentsDir(context)
+      dir.listFiles()?.forEach { file ->
+        if (file.absolutePath !in keepPaths) {
+          file.delete()
+        }
+      }
+    }
+  }
+
   fun torrentFileForTask(context: Context, taskId: String): File =
     File(torrentsDir(context), "${sanitizeSegment(taskId)}.torrent")
 
@@ -141,17 +161,30 @@ object DownloadStorageHelper {
     runCatching { resumeFileForTask(context, taskId).delete() }
   }
 
-  fun readBytesFromUriOrFile(context: Context, rawSource: String): ByteArray? =
+  fun readBytesFromUriOrFile(
+    context: Context,
+    rawSource: String,
+    maxBytes: Long = 16L * 1024L * 1024L,
+  ): ByteArray? =
     runCatching {
       val uri = Uri.parse(rawSource)
-      when (uri.scheme) {
-        "content", "file" -> {
-          context.contentResolver.openInputStream(uri)?.use(InputStream::readBytes)
+      val input: InputStream? =
+        when (uri.scheme) {
+          "content", "file" -> context.contentResolver.openInputStream(uri)
+          else -> File(rawSource).takeIf { it.exists() && it.isFile }?.inputStream()
         }
-        else -> {
-          val file = File(rawSource)
-          if (file.exists()) file.readBytes() else null
+      input?.use { stream ->
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16_384)
+        var total = 0L
+        while (true) {
+          val read = stream.read(buf)
+          if (read <= 0) break
+          total += read
+          if (total > maxBytes) return@runCatching null
+          out.write(buf, 0, read)
         }
+        out.toByteArray()
       }
     }.getOrNull()
 
@@ -180,16 +213,16 @@ object DownloadStorageHelper {
       for (folder in subFolders) {
         val clean = sanitizeSegment(folder)
         val existing = findChildDocument(context, treeUri, parentDocId, clean)
-        parentDocId =
+        val createdDir =
           existing
-            ?: DocumentsContract.getDocumentId(
-              DocumentsContract.createDocument(
-                resolver,
-                DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId),
-                DocumentsContract.Document.MIME_TYPE_DIR,
-                clean,
-              )!!
-            )
+            ?: DocumentsContract.createDocument(
+              resolver,
+              DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId),
+              DocumentsContract.Document.MIME_TYPE_DIR,
+              clean,
+            )?.let { DocumentsContract.getDocumentId(it) }
+            ?: return@runCatching null
+        parentDocId = createdDir
       }
       val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
       findChildDocument(context, treeUri, parentDocId, fileName)?.let { oldDocId ->
@@ -241,8 +274,14 @@ object DownloadStorageHelper {
         cleaned.equals("Download", ignoreCase = true) -> ""
         else -> cleaned
       }
-    return if (withoutPrefix.isEmpty()) Environment.DIRECTORY_DOWNLOADS
-    else "${Environment.DIRECTORY_DOWNLOADS}/$withoutPrefix"
+    val safeSegments =
+      withoutPrefix
+        .split('/')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && it != "." && it != ".." }
+        .map { sanitizeSegment(it) }
+    return if (safeSegments.isEmpty()) Environment.DIRECTORY_DOWNLOADS
+    else "${Environment.DIRECTORY_DOWNLOADS}/${safeSegments.joinToString("/")}"
   }
 
   private fun resolveSubfolderName(savePath: String): String {
@@ -268,7 +307,7 @@ object DownloadStorageHelper {
     }
   }
 
-  private fun sanitizeFileName(raw: String): String {
+  fun sanitizeFileName(raw: String): String {
     val cleaned = raw.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim()
     return cleaned.ifEmpty { "download.bin" }.take(180)
   }

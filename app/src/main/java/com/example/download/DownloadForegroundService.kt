@@ -15,6 +15,8 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.formatTransferRate
 import com.example.ui.model.DownloadStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,49 +27,84 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class DownloadForegroundService : Service() {
-  private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+  private val exceptionHandler = CoroutineExceptionHandler { _, _ -> }
+  private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + exceptionHandler)
   private var tickerJob: Job? = null
+  private var isInForeground = false
 
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onCreate() {
     super.onCreate()
+    isRunning = true
     createNotificationChannel()
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    if (intent?.action == ACTION_STOP) {
-      tickerJob?.cancel()
-      stopForeground(STOP_FOREGROUND_REMOVE)
-      stopSelf()
-      return START_NOT_STICKY
+    isRunning = true
+    val isStopRequest = intent?.action == ACTION_STOP
+
+    // On Android 8+ (especially 12-16), any pending startForegroundService() must call
+    // startForeground() inside onStartCommand even if ACTION_STOP arrived immediately after.
+    if (!isInForeground) {
+      val initial = buildNotification(activeCount = 1, dlBps = 0L, ulBps = 0L)
+      val startedFg =
+        runCatching {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, initial, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+          } else {
+            startForeground(NOTIFICATION_ID, initial)
+          }
+          true
+        }.getOrDefault(false)
+      if (!startedFg) {
+        isRunning = false
+        stopSelf()
+        return START_NOT_STICKY
+      }
+      isInForeground = true
     }
 
-    val initial = buildNotification(activeCount = 1, dlBps = 0L, ulBps = 0L)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      startForeground(NOTIFICATION_ID, initial, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-    } else {
-      startForeground(NOTIFICATION_ID, initial)
+    if (isStopRequest) {
+      tickerJob?.cancel()
+      isRunning = false
+      isInForeground = false
+      runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+      stopSelf()
+      return START_NOT_STICKY
     }
 
     if (tickerJob == null || tickerJob?.isActive != true) {
       tickerJob =
         serviceScope.launch {
           val engine = DownloadEngine.getInstance(applicationContext)
-          val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+          val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
           while (isActive) {
-            val tasks = engine.repository.getAllTasks()
-            val active =
-              tasks.count {
-                it.task.status == DownloadStatus.DOWNLOADING || it.task.isSeeding
+            try {
+              val tasks = engine.repository.getAllTasks()
+              val active =
+                tasks.count {
+                  it.task.status == DownloadStatus.DOWNLOADING || it.task.isSeeding
+                }
+              if (active == 0) {
+                isRunning = false
+                isInForeground = false
+                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                stopSelf()
+                break
               }
-            if (active == 0) {
-              stopForeground(STOP_FOREGROUND_REMOVE)
-              stopSelf()
-              break
+              val snap = engine.speedSnapshot.value
+              runCatching {
+                nm?.notify(
+                  NOTIFICATION_ID,
+                  buildNotification(active, snap.totalDownloadBps, snap.totalUploadBps),
+                )
+              }
+            } catch (ce: CancellationException) {
+              throw ce
+            } catch (_: Throwable) {
+              // Keep ticker resilient on transient DB/notification errors
             }
-            val snap = engine.speedSnapshot.value
-            nm.notify(NOTIFICATION_ID, buildNotification(active, snap.totalDownloadBps, snap.totalUploadBps))
             delay(1000L)
           }
         }
@@ -76,6 +113,8 @@ class DownloadForegroundService : Service() {
   }
 
   override fun onDestroy() {
+    isRunning = false
+    isInForeground = false
     tickerJob?.cancel()
     serviceScope.cancel()
     super.onDestroy()
@@ -92,8 +131,8 @@ class DownloadForegroundService : Service() {
           description = "Shows progress and transfer speeds for active downloads and torrents"
           setShowBadge(false)
         }
-      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-      nm.createNotificationChannel(channel)
+      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+      runCatching { nm?.createNotificationChannel(channel) }
     }
   }
 
@@ -116,7 +155,7 @@ class DownloadForegroundService : Service() {
       }
 
     return NotificationCompat.Builder(this, CHANNEL_ID)
-      .setSmallIcon(R.mipmap.ic_launcher)
+      .setSmallIcon(R.drawable.ic_stat_download)
       .setContentTitle(getString(R.string.app_name))
       .setContentText(text)
       .setContentIntent(openAppIntent)
@@ -131,5 +170,6 @@ class DownloadForegroundService : Service() {
     const val ACTION_STOP = "com.example.download.ACTION_STOP"
     private const val CHANNEL_ID = "iget_transfers"
     private const val NOTIFICATION_ID = 4102
+    @Volatile var isRunning: Boolean = false
   }
 }

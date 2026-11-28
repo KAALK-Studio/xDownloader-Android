@@ -12,6 +12,7 @@ import com.example.ui.theme.MiesThemeMode
  */
 object AppBuildFeatures {
   const val ENABLE_LANGUAGE_SWITCHER: Int = 1
+  const val ENABLE_RESOURCE_USAGE: Int = 0
 }
 
 enum class AppLanguage(val label: String, val isRtl: Boolean) {
@@ -22,6 +23,8 @@ enum class AppLanguage(val label: String, val isRtl: Boolean) {
 @Immutable
 data class MiesStrings(
   val appName: String,
+  val menuBrandTitle: String,
+  val appSubtitle: String,
   val downloadsTitle: String,
   val selectedCountSuffix: String,
   val itemsLabel: String,
@@ -99,10 +102,15 @@ data class MiesStrings(
   val appearance: String,
   val scheduler: String,
   val speedLimiter: String,
+  val speedMonitor: String,
+  val speedAvgWindow: String,
+  val speedScaleLabel: String,
   val resourceUsage: String,
   val downloadFolder: String,
   val browse: String,
-  val pauseOnMetered: String,
+  val networkModeLabel: String,
+  val networkAnyOption: String,
+  val networkWifiOnlyOption: String,
   val autoStartQueue: String,
   val languageLabel: String,
   val showRibbon: String,
@@ -124,7 +132,9 @@ data class MiesStrings(
   val uploadLabel: String,
   val capLabel: String,
   val exit: String,
-  val developerCredit: String,
+  val developedByPrefix: String,
+  val studioName: String,
+  val copyrightNotice: String,
   // Status bar
   val activeWord: String,
   val totalWord: String,
@@ -206,11 +216,20 @@ data class MiesStrings(
   val clearSearchDesc: String,
   val removeDownloadDesc: String,
   val deleteDownloadFilesDesc: String,
+  val fetchingMetadata: String,
+  val metadataUnavailable: String,
+  val invalidTorrentFile: String,
+  val selectedSizePrefix: String,
+  val queuedTorrentsHeader: String,
+  val waitingMeteredNote: String,
+  val waitingSchedulerNote: String,
 )
 
 val EnglishStrings =
   MiesStrings(
     appName = "iGet",
+    menuBrandTitle = "iGet Download Manager",
+    appSubtitle = "Options:",
     downloadsTitle = "Downloads",
     selectedCountSuffix = "Selected",
     itemsLabel = "items",
@@ -278,13 +297,18 @@ val EnglishStrings =
     seeding = "Seeding",
     stoppedTag = "Stopped",
     settings = "Settings",
-    appearance = "Appearance",
+    appearance = "Interface",
     scheduler = "Scheduler",
     speedLimiter = "Speed Limiter",
+    speedMonitor = "Speed Monitor",
+    speedAvgWindow = "8s avg · 0.5s",
+    speedScaleLabel = "Scale",
     resourceUsage = "Resource Usage",
     downloadFolder = "Download Folder",
     browse = "Browse",
-    pauseOnMetered = "Pause on metered network",
+    networkModeLabel = "Download Network",
+    networkAnyOption = "Any Network",
+    networkWifiOnlyOption = "Wi-Fi Only",
     autoStartQueue = "Auto-start queued items",
     languageLabel = "Language",
     showRibbon = "Show Ribbon",
@@ -306,7 +330,9 @@ val EnglishStrings =
     uploadLabel = "Upload",
     capLabel = "Cap",
     exit = "Exit",
-    developerCredit = "Developer: Hoorband Studio",
+    developedByPrefix = "Developed by ",
+    studioName = "Hoorband Studio",
+    copyrightNotice = "© 2026 All rights reserved.",
     activeWord = "active",
     totalWord = "total",
     selectedShort = "sel",
@@ -385,11 +411,20 @@ val EnglishStrings =
     clearSearchDesc = "Clear search",
     removeDownloadDesc = "Remove Download",
     deleteDownloadFilesDesc = "Delete Download and Files",
+    fetchingMetadata = "Fetching magnet metadata & trackers...",
+    metadataUnavailable = "Metadata timed out. Check connection or retry.",
+    invalidTorrentFile = "Could not read or parse the selected .torrent file.",
+    selectedSizePrefix = "Selected",
+    queuedTorrentsHeader = "Torrent / Magnet Contents",
+    waitingMeteredNote = "Waiting for Wi-Fi",
+    waitingSchedulerNote = "Waiting for scheduler window",
   )
 
 val PersianStrings =
   MiesStrings(
     appName = "iGet",
+    menuBrandTitle = "iGet Download Manager",
+    appSubtitle = "گزینه‌ها:",
     downloadsTitle = "دانلودها",
     selectedCountSuffix = "انتخاب‌شده",
     itemsLabel = "مورد",
@@ -457,13 +492,18 @@ val PersianStrings =
     seeding = "در حال سید",
     stoppedTag = "متوقف",
     settings = "تنظیمات",
-    appearance = "ظاهر",
+    appearance = "رابط کاربری",
     scheduler = "زمان‌بندی",
     speedLimiter = "محدودکننده سرعت",
+    speedMonitor = "نمودار سرعت",
+    speedAvgWindow = "میانگین ۸ ثانیه · ۰.۵s",
+    speedScaleLabel = "سقف مقیاس",
     resourceUsage = "مصرف منابع",
     downloadFolder = "پوشه دانلود",
     browse = "انتخاب",
-    pauseOnMetered = "مکث روی اینترنت حجمی",
+    networkModeLabel = "شبکه مجاز دانلود",
+    networkAnyOption = "همه شبکه‌ها",
+    networkWifiOnlyOption = "فقط Wi-Fi",
     autoStartQueue = "شروع خودکار آیتم‌های صف",
     languageLabel = "زبان",
     showRibbon = "نمایش ریبون",
@@ -485,7 +525,9 @@ val PersianStrings =
     uploadLabel = "آپلود",
     capLabel = "سقف",
     exit = "خروج",
-    developerCredit = "توسعه‌دهنده: Hoorband Studio",
+    developedByPrefix = "توسعه‌یافته توسط ",
+    studioName = "Hoorband Studio",
+    copyrightNotice = "© ۲۰۲۶ تمامی حقوق محفوظ است.",
     activeWord = "فعال",
     totalWord = "کل",
     selectedShort = "انتخاب",
@@ -564,6 +606,13 @@ val PersianStrings =
     clearSearchDesc = "پاک کردن جستجو",
     removeDownloadDesc = "حذف از صف",
     deleteDownloadFilesDesc = "حذف با فایل‌ها",
+    fetchingMetadata = "در حال دریافت فهرست فایل‌ها و ترکرهای مگنت...",
+    metadataUnavailable = "دریافت اطلاعات مگنت انجام نشد. اتصال را بررسی و دوباره تلاش کنید.",
+    invalidTorrentFile = "فایل تورنت انتخاب‌شده قابل خواندن نیست یا معتبر نیست.",
+    selectedSizePrefix = "حجم انتخاب‌شده",
+    queuedTorrentsHeader = "محتوای تورنت / مگنت",
+    waitingMeteredNote = "در انتظار Wi-Fi غیرحجمی",
+    waitingSchedulerNote = "در انتظار بازه زمانی زمان‌بند",
   )
 
 fun MiesStrings.ribbonTabLabel(tab: RibbonTab): String =
@@ -630,6 +679,16 @@ fun MiesStrings.accentLabel(accent: MiesAccent): String =
     }
   } else {
     accent.label
+  }
+
+fun MiesStrings.localizeStatusNote(note: String?): String? =
+  when (note) {
+    null -> null
+    "Waiting for unmetered network",
+    "Paused on metered network" -> waitingMeteredNote
+    "Waiting for scheduler",
+    "Outside scheduler window" -> waitingSchedulerNote
+    else -> note
   }
 
 val LocalMiesStrings = staticCompositionLocalOf { EnglishStrings }

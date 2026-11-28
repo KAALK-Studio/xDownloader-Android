@@ -43,6 +43,7 @@ import com.example.ui.DownloadManagerViewModel
 import com.example.ui.components.rememberMiesDisplaySafePadding
 import com.example.ui.dialogs.DownloadDialogsHost
 import com.example.ui.model.ActiveDialog
+import com.example.ui.model.AppBuildFeatures
 import com.example.ui.model.DownloadSourceType
 import com.example.ui.model.DownloadStatus
 import com.example.ui.model.MenuSection
@@ -91,55 +92,56 @@ fun MiesDownloadManagerScreen(
           ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
         if (!granted) {
-          notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+          runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
         }
       }
     }
   }
-
-  // Continuous foreground telemetry sampler so GPU/CPU/RAM/Net/Storage/Battery record every 0.5s
-  // even while the drawer is closed and user drags or interacts with downloads.
-  val resourceMonitor = remember { AndroidResourceMonitor() }
-  var isForeground by remember(lifecycleOwner) {
-    mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
-  }
-  DisposableEffect(lifecycleOwner) {
-    val observer = LifecycleEventObserver { _, event ->
-      when (event) {
-        Lifecycle.Event.ON_START -> isForeground = true
-        Lifecycle.Event.ON_STOP -> {
-          isForeground = false
-          resourceMonitor.resetPendingGpuWindow()
-        }
-        else -> Unit
-      }
-    }
-    lifecycleOwner.lifecycle.addObserver(observer)
-    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-  }
-
-  BindAppFrameMetrics(monitor = resourceMonitor, active = isForeground)
 
   var isResourceUiVisible by remember { mutableStateOf(false) }
-  var latestSnapshot by remember { mutableStateOf(ResourceTelemetrySnapshot()) }
   var visibleSnapshot by remember { mutableStateOf(ResourceTelemetrySnapshot()) }
 
-  LaunchedEffect(lifecycleOwner, context) {
-    lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-      while (isActive) {
-        val snap = withContext(Dispatchers.IO) { resourceMonitor.sample(context) }
-        latestSnapshot = snap
-        if (isResourceUiVisible) {
-          visibleSnapshot = snap
+  if (AppBuildFeatures.ENABLE_RESOURCE_USAGE == 1) {
+    val resourceMonitor = remember { AndroidResourceMonitor() }
+    var isForeground by remember(lifecycleOwner) {
+      mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+      val observer = LifecycleEventObserver { _, event ->
+        when (event) {
+          Lifecycle.Event.ON_START -> isForeground = true
+          Lifecycle.Event.ON_STOP -> {
+            isForeground = false
+            resourceMonitor.resetPendingGpuWindow()
+          }
+          else -> Unit
         }
-        delay(500L)
+      }
+      lifecycleOwner.lifecycle.addObserver(observer)
+      onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    BindAppFrameMetrics(monitor = resourceMonitor, active = isForeground)
+
+    var latestSnapshot by remember { mutableStateOf(ResourceTelemetrySnapshot()) }
+
+    LaunchedEffect(lifecycleOwner, context) {
+      lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        while (isActive) {
+          val snap = withContext(Dispatchers.IO) { resourceMonitor.sample(context) }
+          latestSnapshot = snap
+          if (isResourceUiVisible) {
+            visibleSnapshot = snap
+          }
+          delay(500L)
+        }
       }
     }
-  }
 
-  LaunchedEffect(isResourceUiVisible) {
-    if (isResourceUiVisible) {
-      visibleSnapshot = latestSnapshot
+    LaunchedEffect(isResourceUiVisible) {
+      if (isResourceUiVisible) {
+        visibleSnapshot = latestSnapshot
+      }
     }
   }
 
@@ -170,6 +172,14 @@ fun MiesDownloadManagerScreen(
 
     BoxWithConstraints(modifier = modifier.fillMaxSize().background(colors.background)) {
       val usePersistentSideMenu = maxWidth >= 840.dp
+      val menuSafePadding =
+        safePadding.copy(cutoutEnd = 0.dp, topEnd = 0.dp, bottomEnd = 0.dp)
+      val shellSafePadding =
+        if (usePersistentSideMenu) {
+          safePadding.copy(cutoutStart = 0.dp, topStart = 0.dp, bottomStart = 0.dp)
+        } else {
+          safePadding
+        }
       val menuVisibleNow =
         usePersistentSideMenu ||
           drawerState.isOpen ||
@@ -183,7 +193,7 @@ fun MiesDownloadManagerScreen(
       val menuContent: @Composable () -> Unit = {
         MiesApplicationMenu(
           state = state,
-          safePadding = safePadding,
+          safePadding = menuSafePadding,
           telemetrySnapshot = visibleSnapshot,
           onToggleSection = viewModel::toggleMenuSection,
           onSelectDownloadFolder = viewModel::setDefaultDownloadFolder,
@@ -218,7 +228,7 @@ fun MiesDownloadManagerScreen(
           ) {
             MiesRibbon(
               state = state,
-              safePadding = safePadding,
+              safePadding = shellSafePadding,
               showMenuButton = !usePersistentSideMenu,
               onOpenMenu = {
                 viewModel.onWorkspaceInteraction()
@@ -278,7 +288,7 @@ fun MiesDownloadManagerScreen(
           DownloadWorkspace(
             state = state,
             visibleItems = visibleItems,
-            safePadding = safePadding,
+            safePadding = shellSafePadding,
             showMenuButton = !usePersistentSideMenu,
             onOpenMenu = { scope.launch { drawerState.open() } },
             onWorkspaceInteraction = viewModel::onWorkspaceInteraction,
@@ -333,7 +343,7 @@ fun MiesDownloadManagerScreen(
               limitSummary = state.downloadLimitSummary,
               schedulerActive = state.schedulerEnabled,
               schedulerWindowLabel = "${state.scheduleStartFormatted}-${state.scheduleEndFormatted}",
-              safePadding = safePadding,
+              safePadding = shellSafePadding,
             )
           }
         }
@@ -365,12 +375,21 @@ fun MiesDownloadManagerScreen(
       onDismiss = viewModel::dismissDialog,
       onUpdateAddLinksDraft = viewModel::updateAddLinksDraft,
       onAppendLinkToDraft = viewModel::appendLinkToDraft,
+      onPickTorrentUri = viewModel::onPickTorrentUri,
+      onRemoveStagedTorrent = viewModel::removeStagedTorrent,
+      onRetryStagedTorrent = viewModel::retryStagedTorrent,
+      onToggleStagedTorrentFile = viewModel::toggleStagedTorrentFile,
+      onToggleStagedTorrentFolder = viewModel::toggleStagedTorrentFolder,
+      onSelectAllStagedTorrentFiles = viewModel::selectAllStagedTorrentFiles,
+      onSelectNoStagedTorrentFiles = viewModel::selectNoStagedTorrentFiles,
+      onInvertStagedTorrentFiles = viewModel::invertStagedTorrentFiles,
       onUpdateAddSegmentsDraft = viewModel::updateAddSegmentsDraft,
       onConfirmAddToQueue = { viewModel.confirmAddLinks(startImmediately = false) },
       onConfirmAddAndStart = {
         ensureNotificationPermissionIfNeeded()
         viewModel.confirmAddLinks(startImmediately = true)
       },
+      onPrefetchDetailsMetadata = viewModel::prefetchDetailsMetadata,
       onToggleItemStatus = { id ->
         ensureNotificationPermissionIfNeeded()
         viewModel.toggleItemStatusUi(id)

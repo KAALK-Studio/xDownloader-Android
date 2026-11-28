@@ -26,14 +26,35 @@ interface DownloadDao {
   @Query("SELECT * FROM download_tasks WHERE id = :id")
   suspend fun getTask(id: String): DownloadTaskEntity?
 
-  @Insert(onConflict = OnConflictStrategy.REPLACE)
-  suspend fun upsertTask(task: DownloadTaskEntity)
+  @Insert(onConflict = OnConflictStrategy.IGNORE)
+  suspend fun insertTaskIgnore(task: DownloadTaskEntity): Long
 
-  @Insert(onConflict = OnConflictStrategy.REPLACE)
-  suspend fun upsertTasks(tasks: List<DownloadTaskEntity>)
+  @Insert(onConflict = OnConflictStrategy.IGNORE)
+  suspend fun insertTasksIgnore(tasks: List<DownloadTaskEntity>): List<Long>
 
   @Update
   suspend fun updateTask(task: DownloadTaskEntity)
+
+  @Update
+  suspend fun updateTasks(tasks: List<DownloadTaskEntity>)
+
+  @Transaction
+  suspend fun upsertTask(task: DownloadTaskEntity) {
+    if (insertTaskIgnore(task) == -1L) {
+      updateTask(task)
+    }
+  }
+
+  @Transaction
+  suspend fun upsertTasks(tasks: List<DownloadTaskEntity>) {
+    if (tasks.isEmpty()) return
+    val results = insertTasksIgnore(tasks)
+    val toUpdate =
+      tasks.filterIndexed { idx, _ -> results.getOrNull(idx) == -1L }
+    if (toUpdate.isNotEmpty()) {
+      updateTasks(toUpdate)
+    }
+  }
 
   @Query("DELETE FROM download_tasks WHERE id IN (:ids)")
   suspend fun deleteTasksByIds(ids: List<String>)
@@ -50,7 +71,7 @@ interface DownloadDao {
   @Transaction
   suspend fun replaceSegments(taskId: String, segments: List<DownloadSegmentEntity>) {
     deleteSegmentsForTask(taskId)
-    if (segments.isNotEmpty()) {
+    if (segments.isNotEmpty() && getTask(taskId) != null) {
       insertSegments(segments)
     }
   }
@@ -67,7 +88,7 @@ interface DownloadDao {
   @Transaction
   suspend fun replaceTorrentFiles(taskId: String, files: List<TorrentFileEntity>) {
     deleteTorrentFilesForTask(taskId)
-    if (files.isNotEmpty()) {
+    if (files.isNotEmpty() && getTask(taskId) != null) {
       insertTorrentFiles(files)
     }
   }
@@ -80,6 +101,26 @@ interface DownloadDao {
     forced: Boolean,
     note: String?,
   )
+
+  @Query("UPDATE download_tasks SET downloadedBytes = :downloadedBytes, totalBytes = :totalBytes, statusNote = :statusNote WHERE id = :id")
+  suspend fun updateTaskProgress(
+    id: String,
+    downloadedBytes: Long,
+    totalBytes: Long,
+    statusNote: String?,
+  )
+
+  @Query("UPDATE download_tasks SET totalBytes = :totalBytes WHERE id = :id")
+  suspend fun updateTaskTotalBytes(id: String, totalBytes: Long)
+
+  @Query("UPDATE download_tasks SET trackersJson = :trackersJson WHERE id = :id")
+  suspend fun updateTaskTrackers(id: String, trackersJson: String)
+
+  @Query("UPDATE download_tasks SET segments = :segments WHERE id = :id")
+  suspend fun updateTaskSegments(id: String, segments: Int)
+
+  @Query("UPDATE download_tasks SET savePath = :savePath, saveTreeUri = :saveTreeUri WHERE id = :id")
+  suspend fun updateTaskLocation(id: String, savePath: String, saveTreeUri: String?)
 
   @Query("SELECT * FROM app_settings WHERE id = 1")
   fun observeSettings(): Flow<AppSettingsEntity?>

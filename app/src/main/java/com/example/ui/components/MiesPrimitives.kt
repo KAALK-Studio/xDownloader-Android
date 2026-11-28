@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -753,10 +755,11 @@ fun MiesCard(
   modifier: Modifier = Modifier,
   backgroundColor: Color = MiesTheme.colors.surface,
   borderColor: Color = MiesTheme.colors.border,
+  cornerRadius: Dp = MiesDimens.radiusCard,
   padding: PaddingValues = PaddingValues(MiesDimens.space3),
   content: @Composable ColumnScope.() -> Unit,
 ) {
-  val shape = RoundedCornerShape(MiesDimens.radiusCard)
+  val shape = RoundedCornerShape(cornerRadius)
   Column(
     modifier =
       modifier
@@ -789,11 +792,14 @@ fun MiesDialog(
     Column(
       modifier =
         modifier
+          .imePadding()
+          .navigationBarsPadding()
           .padding(
             horizontal = if (compact) MiesDimens.space3 else MiesDimens.space4,
             vertical = if (compact) MiesDimens.space3 else MiesDimens.space6,
           )
-          .widthIn(min = 280.dp, max = 500.dp)
+          .widthIn(min = 280.dp, max = 520.dp)
+          .heightIn(max = 720.dp)
           .fillMaxWidth()
           .clip(shape)
           .background(colors.surfaceElevated)
@@ -840,7 +846,7 @@ fun MiesDialog(
       }
       HorizontalDivider(thickness = MiesDimens.borderWidth, color = colors.border)
       Column(
-        modifier = Modifier.fillMaxWidth().padding(bodyPad),
+        modifier = Modifier.weight(1f, fill = false).fillMaxWidth().padding(bodyPad),
         content = content,
       )
       HorizontalDivider(thickness = MiesDimens.borderWidth, color = colors.border)

@@ -69,11 +69,6 @@ fun rememberMiesDisplaySafePadding(): MiesDisplaySafePadding {
     }
   }
 
-  val topStartCorner = max(topLeftRadiusDp.value * 0.35f, 8f).dp
-  val topEndCorner = max(topRightRadiusDp.value * 0.35f, 8f).dp
-  val bottomStartCorner = max(bottomLeftRadiusDp.value * 0.50f, 14f).dp
-  val bottomEndCorner = max(bottomRightRadiusDp.value * 0.50f, 14f).dp
-
   val extraBottomFromCorner =
     max(
       max(bottomLeftRadiusDp.value, bottomRightRadiusDp.value) * 0.18f,
@@ -81,10 +76,10 @@ fun rememberMiesDisplaySafePadding(): MiesDisplaySafePadding {
     ).dp
 
   return MiesDisplaySafePadding(
-    topStart = maxOf(cutoutLeft, topStartCorner),
-    topEnd = maxOf(cutoutRight, topEndCorner),
-    bottomStart = maxOf(cutoutLeft, bottomStartCorner),
-    bottomEnd = maxOf(cutoutRight, bottomEndCorner),
+    topStart = cutoutLeft,
+    topEnd = cutoutRight,
+    bottomStart = cutoutLeft,
+    bottomEnd = cutoutRight,
     cutoutStart = cutoutLeft,
     cutoutEnd = cutoutRight,
     topInset = maxOf(statusPadding.calculateTopPadding(), cutoutPadding.calculateTopPadding()),

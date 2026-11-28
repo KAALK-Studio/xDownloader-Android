@@ -20,11 +20,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -112,10 +114,14 @@ class HttpDownloadRunner(
         try {
           runDownloadLoop(task, jobHolder)
         } catch (_: CancellationException) {
-          persistSegmentsSnapshot(task.id, jobHolder)
+          withContext(NonCancellable) {
+            runCatching { persistSegmentsSnapshot(task.id, jobHolder) }
+          }
         } catch (t: Throwable) {
-          persistSegmentsSnapshot(task.id, jobHolder)
-          onTaskFailed(task.id, t.message ?: t::class.java.simpleName)
+          withContext(NonCancellable) {
+            runCatching { persistSegmentsSnapshot(task.id, jobHolder) }
+            runCatching { onTaskFailed(task.id, t.message ?: t::class.java.simpleName) }
+          }
         } finally {
           cancelAllCalls(jobHolder)
           synchronized(tasksLock) {
@@ -296,7 +302,8 @@ class HttpDownloadRunner(
       raf.close()
 
       val finalTotal = if (resolvedTotal > 0L) resolvedTotal else partFile.length()
-      val tempFinal = File(partFile.parentFile, resolvedName)
+      val safeFinalName = DownloadStorageHelper.sanitizeFileName(resolvedName)
+      val tempFinal = File(partFile.parentFile, safeFinalName)
       if (tempFinal.exists()) tempFinal.delete()
       if (!partFile.renameTo(tempFinal)) {
         partFile.copyTo(tempFinal, overwrite = true)

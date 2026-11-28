@@ -1,6 +1,8 @@
 package com.example.ui.shell
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -8,7 +10,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,19 +47,26 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
+import com.example.R
+import com.example.ui.components.MiesAdaptiveActionButton
 import com.example.ui.components.MiesCard
 import com.example.ui.components.MiesDisplaySafePadding
 import com.example.ui.components.MiesIconButton
 import com.example.ui.components.MiesIcons
 import com.example.ui.components.MiesNumericStepper
-import com.example.ui.components.MiesSecondaryButton
 import com.example.ui.components.MiesSelectableChip
 import com.example.ui.components.MiesSwitch
 import com.example.ui.model.AppBuildFeatures
@@ -102,6 +114,7 @@ fun MiesApplicationMenu(
   val colors = MiesTheme.colors
   val strings = MiesTheme.strings
   val context = LocalContext.current
+  val uriHandler = LocalUriHandler.current
 
   val folderPickerLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
@@ -118,26 +131,107 @@ fun MiesApplicationMenu(
       }
     }
 
+  val panelEdgePad = MiesDimens.space2
+  val startPad = maxOf(panelEdgePad, safePadding.cutoutStart)
+
   Column(
     modifier =
       modifier
-        .width(312.dp)
+        .width(304.dp + startPad)
         .fillMaxHeight()
-        .background(colors.surface)
-        .padding(
-          top = safePadding.topInset,
-          bottom = safePadding.bottomInset,
-          start = MiesDimens.space3 + safePadding.cutoutStart,
-          end = MiesDimens.space3,
-        ),
+        .background(colors.background)
   ) {
-    // Accordion sections (max 1 section expanded at any time)
+    val isRibbonExpanded = state.showRibbon && state.ribbonState != RibbonState.COLLAPSED
+
+    // Row 1: Aligned 1:1 with Ribbon Tabs row -> [Logo] iGet Download Manager v1.0.0
+    val logoShape = RoundedCornerShape(MiesDimens.radiusButton)
+    Row(
+      modifier =
+        Modifier.fillMaxWidth()
+          .testTag("menu_brand_header")
+          .background(colors.background)
+          .padding(
+            top = safePadding.topInset,
+            start = startPad,
+            end = panelEdgePad,
+          )
+          .height(48.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Image(
+        painter = painterResource(R.drawable.ic_launcher_foreground_img_1795419034660),
+        contentDescription = strings.menuBrandTitle,
+        contentScale = ContentScale.Crop,
+        modifier =
+          Modifier.size(26.dp)
+            .clip(logoShape)
+            .border(MiesDimens.borderWidth, colors.border, logoShape),
+      )
+      Spacer(Modifier.width(MiesDimens.space2))
+      Text(
+        text = strings.menuBrandTitle,
+        style = MiesTheme.typography.sectionTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
+        color = colors.textPrimary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f, fill = false),
+      )
+      Spacer(Modifier.width(6.dp))
+      Text(
+        text = "v${BuildConfig.VERSION_NAME}",
+        style = MiesTheme.typography.caption.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+        color = colors.accent,
+        maxLines = 1,
+      )
+    }
+
+    HorizontalDivider(thickness = MiesDimens.borderWidth, color = colors.border)
+
+    // Row 2: Aligned 1:1 with Ribbon Command Icons row when Ribbon is expanded
+    AnimatedVisibility(
+      visible = isRibbonExpanded,
+      enter = expandVertically(tween(220)) + fadeIn(tween(200)),
+      exit = shrinkVertically(tween(210)) + fadeOut(tween(170)),
+    ) {
+      Column(modifier = Modifier.fillMaxWidth().background(colors.surface)) {
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .padding(
+                start = startPad,
+                end = panelEdgePad,
+              )
+              .height(48.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = strings.appSubtitle,
+            style =
+              MiesTheme.typography.secondary.copy(
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Normal,
+              ),
+            color = colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        HorizontalDivider(thickness = MiesDimens.borderWidth, color = colors.border)
+      }
+    }
+
+    // Accordion sections: uniform 8.dp (space2) left/right/top/bottom margins matching Downloads box
     Column(
       modifier =
         Modifier.weight(1f)
           .fillMaxWidth()
           .verticalScroll(rememberScrollState())
-          .padding(vertical = MiesDimens.space3),
+          .padding(
+            start = startPad,
+            end = panelEdgePad,
+            top = panelEdgePad,
+            bottom = panelEdgePad,
+          ),
       verticalArrangement = Arrangement.spacedBy(MiesDimens.space2),
     ) {
       // ── SECTION 1: Settings (FIRST) ─────────────────────────────────────────
@@ -145,6 +239,7 @@ fun MiesApplicationMenu(
       MiesCard(
         backgroundColor = colors.surfaceElevated,
         borderColor = colors.border,
+        cornerRadius = MiesDimens.radiusPanel,
         padding = PaddingValues(MiesDimens.space3),
       ) {
         AccordionHeaderRow(
@@ -179,7 +274,7 @@ fun MiesApplicationMenu(
                   )
                   .clickable(
                     role = Role.Button,
-                    onClick = { folderPickerLauncher.launch(null) },
+                    onClick = { runCatching { folderPickerLauncher.launch(null) } },
                   )
                   .padding(horizontal = MiesDimens.space2, vertical = 8.dp),
               verticalAlignment = Alignment.CenterVertically,
@@ -208,12 +303,72 @@ fun MiesApplicationMenu(
 
             Spacer(Modifier.height(MiesDimens.space2))
 
-            MenuToggleRow(
-              label = strings.pauseOnMetered,
-              checked = state.pauseOnMetered,
-              onCheckedChange = onTogglePauseOnMetered,
-              testTag = "menu_toggle_metered",
+            Text(
+              text = strings.networkModeLabel,
+              style = MiesTheme.typography.caption,
+              color = colors.textSecondary,
             )
+            Spacer(Modifier.height(6.dp))
+            Row(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .clip(RoundedCornerShape(MiesDimens.radiusButton))
+                  .background(colors.background)
+                  .border(
+                    MiesDimens.borderWidth,
+                    colors.border,
+                    RoundedCornerShape(MiesDimens.radiusButton),
+                  )
+                  .padding(3.dp),
+              horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+              val networkOptions =
+                listOf(
+                  Triple(false, strings.networkAnyOption, "menu_network_any"),
+                  Triple(true, strings.networkWifiOnlyOption, "menu_network_wifi"),
+                )
+              networkOptions.forEach { (wifiOnlyValue, optionLabel, tag) ->
+                val selected = state.pauseOnMetered == wifiOnlyValue
+                val itemShape = RoundedCornerShape(MiesDimens.radiusSmall)
+                Box(
+                  modifier =
+                    Modifier.weight(1f)
+                      .testTag(tag)
+                      .heightIn(min = 32.dp)
+                      .clip(itemShape)
+                      .background(if (selected) colors.surfaceElevated else Color.Transparent)
+                      .then(
+                        if (selected) {
+                          Modifier.border(MiesDimens.borderWidth, colors.border, itemShape)
+                        } else {
+                          Modifier
+                        }
+                      )
+                      .clickable(
+                        role = Role.RadioButton,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = ripple(color = colors.accent),
+                        onClick = { onTogglePauseOnMetered(wifiOnlyValue) },
+                      ),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Text(
+                    text = optionLabel,
+                    style =
+                      MiesTheme.typography.caption.copy(
+                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
+                      ),
+                    color = if (selected) colors.textPrimary else colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                  )
+                }
+              }
+            }
+
+            Spacer(Modifier.height(MiesDimens.space2))
+
             MenuToggleRow(
               label = strings.autoStartQueue,
               checked = state.autoStartQueue,
@@ -221,13 +376,81 @@ fun MiesApplicationMenu(
               testTag = "menu_toggle_autostart",
             )
 
-            if (AppBuildFeatures.ENABLE_LANGUAGE_SWITCHER == 1) {
-              HorizontalDivider(
-                thickness = MiesDimens.borderWidth,
-                color = colors.border,
-                modifier = Modifier.padding(vertical = MiesDimens.space2),
-              )
+            HorizontalDivider(
+              thickness = MiesDimens.borderWidth,
+              color = colors.border,
+              modifier = Modifier.padding(vertical = MiesDimens.space2),
+            )
 
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Text(
+                text = strings.segments,
+                style = MiesTheme.typography.secondary,
+                color = colors.textSecondary,
+              )
+              MiesNumericStepper(
+                title = strings.defaultSegmentsTitle,
+                value = state.defaultSegments,
+                minValue = 1,
+                maxValue = 32,
+                step = 1,
+                onValueChange = onSelectDefaultSegments,
+                testTagPrefix = "menu_segments",
+              )
+            }
+
+            Spacer(Modifier.height(MiesDimens.space2))
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Text(
+                text = strings.parallelSlots,
+                style = MiesTheme.typography.secondary,
+                color = colors.textSecondary,
+              )
+              MiesNumericStepper(
+                title = strings.parallelDownloadsTitle,
+                value = state.maxConcurrent,
+                minValue = 1,
+                maxValue = 32,
+                step = 1,
+                onValueChange = onSelectMaxConcurrent,
+                testTagPrefix = "menu_parallel",
+              )
+            }
+          }
+        }
+      }
+
+      // ── SECTION 2: Interface (Language, Theme, Accent & Layout Toggles) ─────
+      val appearanceExpanded = state.expandedMenuSection == MenuSection.APPEARANCE
+      MiesCard(
+        backgroundColor = colors.surfaceElevated,
+        borderColor = colors.border,
+        cornerRadius = MiesDimens.radiusPanel,
+        padding = PaddingValues(MiesDimens.space3),
+      ) {
+        AccordionHeaderRow(
+          icon = MiesIcons.Palette,
+          title = strings.appearance,
+          expanded = appearanceExpanded,
+          onClick = { onToggleSection(MenuSection.APPEARANCE) },
+          testTag = "menu_section_appearance",
+        )
+
+        AnimatedVisibility(
+          visible = appearanceExpanded,
+          enter = expandVertically(tween(150)),
+          exit = shrinkVertically(tween(130)),
+        ) {
+          Column(modifier = Modifier.fillMaxWidth().padding(top = MiesDimens.space3)) {
+            if (AppBuildFeatures.ENABLE_LANGUAGE_SWITCHER == 1) {
               Text(
                 text = strings.languageLabel,
                 style = MiesTheme.typography.caption,
@@ -283,131 +506,10 @@ fun MiesApplicationMenu(
                   }
                 }
               }
+
+              Spacer(Modifier.height(MiesDimens.space3))
             }
 
-            HorizontalDivider(
-              thickness = MiesDimens.borderWidth,
-              color = colors.border,
-              modifier = Modifier.padding(vertical = MiesDimens.space2),
-            )
-
-            MenuToggleRow(
-              label = strings.showRibbon,
-              checked = state.showRibbon,
-              onCheckedChange = onToggleShowRibbon,
-              testTag = "menu_toggle_ribbon",
-            )
-            MenuToggleRow(
-              label = strings.expandRibbonLabel,
-              checked = state.ribbonState != RibbonState.COLLAPSED,
-              onCheckedChange = onToggleShowRibbonIcons,
-              testTag = "menu_toggle_ribbon_icons",
-            )
-            MenuToggleRow(
-              label = strings.autoHideRibbon,
-              checked = state.autoHideRibbon,
-              onCheckedChange = onToggleAutoHideRibbon,
-              testTag = "menu_toggle_autohide_ribbon",
-            )
-            MenuToggleRow(
-              label = strings.showStatusBar,
-              checked = state.showStatusBar,
-              onCheckedChange = onToggleShowStatusBar,
-              testTag = "menu_toggle_statusbar",
-            )
-            MenuToggleRow(
-              label = strings.showButtonLabels,
-              checked = state.showButtonLabels,
-              onCheckedChange = onToggleShowButtonLabels,
-              testTag = "menu_toggle_button_labels",
-            )
-            AnimatedVisibility(
-              visible = state.showButtonLabels,
-              enter = expandVertically(tween(140)),
-              exit = shrinkVertically(tween(120)),
-            ) {
-              MenuToggleRow(
-                label = strings.showButtonIcons,
-                checked = state.showButtonIcons,
-                onCheckedChange = onToggleShowButtonIcons,
-                modifier = Modifier.padding(start = MiesDimens.space3),
-                testTag = "menu_toggle_button_icons",
-              )
-            }
-
-            HorizontalDivider(
-              thickness = MiesDimens.borderWidth,
-              color = colors.border,
-              modifier = Modifier.padding(vertical = MiesDimens.space2),
-            )
-
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-              Text(
-                text = strings.segments,
-                style = MiesTheme.typography.secondary,
-                color = colors.textSecondary,
-              )
-              MiesNumericStepper(
-                title = strings.defaultSegmentsTitle,
-                value = state.defaultSegments,
-                minValue = 1,
-                maxValue = 32,
-                step = 1,
-                onValueChange = onSelectDefaultSegments,
-                testTagPrefix = "menu_segments",
-              )
-            }
-
-            Spacer(Modifier.height(MiesDimens.space2))
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-              Text(
-                text = strings.parallelSlots,
-                style = MiesTheme.typography.secondary,
-                color = colors.textSecondary,
-              )
-              MiesNumericStepper(
-                title = strings.parallelDownloadsTitle,
-                value = state.maxConcurrent,
-                minValue = 1,
-                maxValue = 32,
-                step = 1,
-                onValueChange = onSelectMaxConcurrent,
-                testTagPrefix = "menu_parallel",
-              )
-            }
-          }
-        }
-      }
-
-      // ── SECTION 2: Appearance (Theme & Accent Color) ────────────────────────
-      val appearanceExpanded = state.expandedMenuSection == MenuSection.APPEARANCE
-      MiesCard(
-        backgroundColor = colors.surfaceElevated,
-        borderColor = colors.border,
-        padding = PaddingValues(MiesDimens.space3),
-      ) {
-        AccordionHeaderRow(
-          icon = MiesIcons.Palette,
-          title = strings.appearance,
-          expanded = appearanceExpanded,
-          onClick = { onToggleSection(MenuSection.APPEARANCE) },
-          testTag = "menu_section_appearance",
-        )
-
-        AnimatedVisibility(
-          visible = appearanceExpanded,
-          enter = expandVertically(tween(150)),
-          exit = shrinkVertically(tween(130)),
-        ) {
-          Column(modifier = Modifier.fillMaxWidth().padding(top = MiesDimens.space3)) {
             Text(
               text = strings.themeLabel,
               style = MiesTheme.typography.caption,
@@ -517,6 +619,56 @@ fun MiesApplicationMenu(
                 }
               }
             }
+
+            HorizontalDivider(
+              thickness = MiesDimens.borderWidth,
+              color = colors.border,
+              modifier = Modifier.padding(vertical = MiesDimens.space3),
+            )
+
+            MenuToggleRow(
+              label = strings.showRibbon,
+              checked = state.showRibbon,
+              onCheckedChange = onToggleShowRibbon,
+              testTag = "menu_toggle_ribbon",
+            )
+            MenuToggleRow(
+              label = strings.expandRibbonLabel,
+              checked = state.ribbonState != RibbonState.COLLAPSED,
+              onCheckedChange = onToggleShowRibbonIcons,
+              testTag = "menu_toggle_ribbon_icons",
+            )
+            MenuToggleRow(
+              label = strings.autoHideRibbon,
+              checked = state.autoHideRibbon,
+              onCheckedChange = onToggleAutoHideRibbon,
+              testTag = "menu_toggle_autohide_ribbon",
+            )
+            MenuToggleRow(
+              label = strings.showStatusBar,
+              checked = state.showStatusBar,
+              onCheckedChange = onToggleShowStatusBar,
+              testTag = "menu_toggle_statusbar",
+            )
+            MenuToggleRow(
+              label = strings.showButtonLabels,
+              checked = state.showButtonLabels,
+              onCheckedChange = onToggleShowButtonLabels,
+              testTag = "menu_toggle_button_labels",
+            )
+            AnimatedVisibility(
+              visible = state.showButtonLabels,
+              enter = expandVertically(tween(140)),
+              exit = shrinkVertically(tween(120)),
+            ) {
+              MenuToggleRow(
+                label = strings.showButtonIcons,
+                checked = state.showButtonIcons,
+                onCheckedChange = onToggleShowButtonIcons,
+                modifier = Modifier.padding(start = MiesDimens.space3),
+                testTag = "menu_toggle_button_icons",
+              )
+            }
           }
         }
       }
@@ -526,6 +678,7 @@ fun MiesApplicationMenu(
       MiesCard(
         backgroundColor = colors.surfaceElevated,
         borderColor = colors.border,
+        cornerRadius = MiesDimens.radiusPanel,
         padding = PaddingValues(MiesDimens.space3),
       ) {
         AccordionHeaderRow(
@@ -576,6 +729,7 @@ fun MiesApplicationMenu(
       MiesCard(
         backgroundColor = colors.surfaceElevated,
         borderColor = colors.border,
+        cornerRadius = MiesDimens.radiusPanel,
         padding = PaddingValues(MiesDimens.space3),
       ) {
         AccordionHeaderRow(
@@ -640,77 +794,160 @@ fun MiesApplicationMenu(
         }
       }
 
-      // ── SECTION 5: Resource Usage (0.5s Task-Manager-style live monitors) ────
-      val resourceExpanded = state.expandedMenuSection == MenuSection.RESOURCE_USAGE
+      // ── SECTION 5: Speed Monitor (8s moving average sampled every 0.5s) ─────
+      val speedMonitorExpanded = state.expandedMenuSection == MenuSection.SPEED_MONITOR
       MiesCard(
         backgroundColor = colors.surfaceElevated,
         borderColor = colors.border,
+        cornerRadius = MiesDimens.radiusPanel,
         padding = PaddingValues(MiesDimens.space3),
       ) {
         AccordionHeaderRow(
           icon = MiesIcons.Activity,
-          title = strings.resourceUsage,
-          expanded = resourceExpanded,
-          onClick = { onToggleSection(MenuSection.RESOURCE_USAGE) },
-          testTag = "menu_section_resource_usage",
+          title = strings.speedMonitor,
+          expanded = speedMonitorExpanded,
+          onClick = { onToggleSection(MenuSection.SPEED_MONITOR) },
+          testTag = "menu_section_speed_monitor",
         )
 
         AnimatedVisibility(
-          visible = resourceExpanded,
+          visible = speedMonitorExpanded,
           enter = expandVertically(tween(150)),
           exit = shrinkVertically(tween(130)),
         ) {
-          ResourceUsagePanel(
-            snapshot = telemetrySnapshot,
+          SpeedMonitorPanel(
+            history = state.speedMonitor,
             modifier = Modifier.padding(top = MiesDimens.space3),
           )
         }
       }
+
+      if (AppBuildFeatures.ENABLE_RESOURCE_USAGE == 1) {
+        // ── SECTION 5: Resource Usage (0.5s Task-Manager-style live monitors) ────
+        val resourceExpanded = state.expandedMenuSection == MenuSection.RESOURCE_USAGE
+        MiesCard(
+          backgroundColor = colors.surfaceElevated,
+          borderColor = colors.border,
+          cornerRadius = MiesDimens.radiusPanel,
+          padding = PaddingValues(MiesDimens.space3),
+        ) {
+          AccordionHeaderRow(
+            icon = MiesIcons.Activity,
+            title = strings.resourceUsage,
+            expanded = resourceExpanded,
+            onClick = { onToggleSection(MenuSection.RESOURCE_USAGE) },
+            testTag = "menu_section_resource_usage",
+          )
+
+          AnimatedVisibility(
+            visible = resourceExpanded,
+            enter = expandVertically(tween(150)),
+            exit = shrinkVertically(tween(130)),
+          ) {
+            ResourceUsagePanel(
+              snapshot = telemetrySnapshot,
+              modifier = Modifier.padding(top = MiesDimens.space3),
+            )
+          }
+        }
+      }
     }
 
-    // ── BOTTOM BOX: Developer / Creator Info & Exit Button ────────────────────
-    MiesCard(
-      backgroundColor = colors.surfaceElevated,
-      borderColor = colors.border,
-      padding = PaddingValues(MiesDimens.space3),
-      modifier = Modifier.fillMaxWidth().padding(bottom = MiesDimens.space3),
+    // ── BOTTOM BAR: Status-bar-aligned strip with studio link, copyright, & Exit ──
+    val showLabels = state.showButtonLabels
+    val showIcons = !state.showButtonLabels || state.showButtonIcons
+    val footerCaptionStyle =
+      MiesTheme.typography.caption.copy(fontSize = 10.5.sp, lineHeight = 14.sp)
+    Column(
+      modifier =
+        Modifier.fillMaxWidth()
+          .background(colors.background)
+          .padding(bottom = safePadding.bottomInset),
     ) {
+      HorizontalDivider(thickness = MiesDimens.borderWidth, color = colors.border)
       Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier =
+          Modifier.fillMaxWidth()
+            .heightIn(min = MiesDimens.statusBarMinHeight)
+            .padding(
+              start = maxOf(MiesDimens.space3, safePadding.cutoutStart),
+              end = panelEdgePad,
+              top = 6.dp,
+              bottom = 6.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        Text(
-          text = strings.appName,
-          style = MiesTheme.typography.sectionTitle,
-          color = colors.textPrimary,
-        )
-        Text(
-          text = "v1.0.0",
-          style = MiesTheme.typography.caption.copy(fontWeight = FontWeight.Medium),
-          color = colors.accent,
+        Column(
+          modifier = Modifier.weight(1f),
+          verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = strings.developedByPrefix,
+              style = footerCaptionStyle,
+              color = colors.textSecondary,
+              maxLines = 1,
+            )
+            Text(
+              text = strings.studioName,
+              style =
+                footerCaptionStyle.copy(
+                  fontWeight = FontWeight.Medium,
+                  textDecoration = TextDecoration.Underline,
+                ),
+              color = colors.accent,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier =
+                Modifier.testTag("menu_studio_link")
+                  .clip(RoundedCornerShape(MiesDimens.radiusSmall))
+                  .clickable(
+                    role = Role.Button,
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = ripple(color = colors.accent),
+                    onClick = { runCatching { uriHandler.openUri("https://hoorband.com") } },
+                  )
+                  .padding(horizontal = 2.dp, vertical = 1.dp),
+            )
+          }
+          Text(
+            text = strings.copyrightNotice,
+            style = footerCaptionStyle.copy(fontSize = 10.sp),
+            color = colors.textTertiary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+
+        Spacer(Modifier.width(MiesDimens.space2))
+
+        MiesAdaptiveActionButton(
+          icon = MiesIcons.LogOut,
+          label = strings.exit,
+          contentDescription = strings.exit,
+          showLabel = showLabels,
+          showIcon = showIcons,
+          onClick = { context.findActivity()?.finishAffinity() },
+          buttonSize = 36.dp,
+          iconSize = 18.dp,
+          surfaceBackground = true,
+          testTag = "menu_exit_button",
         )
       }
-      Spacer(Modifier.height(6.dp))
-      CreatorInfoLine(icon = MiesIcons.Info, text = strings.developerCredit)
-      CreatorInfoLine(icon = MiesIcons.Globe, text = "https://hoorband.com")
-      CreatorInfoLine(icon = MiesIcons.Mail, text = "info@hoorband.com")
-
-      Spacer(Modifier.height(MiesDimens.space3))
-      HorizontalDivider(thickness = MiesDimens.borderWidth, color = colors.border)
-      Spacer(Modifier.height(MiesDimens.space2))
-
-      MiesSecondaryButton(
-        text = strings.exit,
-        icon = MiesIcons.LogOut,
-        destructive = true,
-        onClick = { (context as? Activity)?.finishAffinity() },
-        modifier = Modifier.fillMaxWidth(),
-        testTag = "menu_exit_button",
-      )
     }
   }
 }
+
+private tailrec fun Context.findActivity(): Activity? =
+  when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+  }
 
 @Composable
 private fun AccordionHeaderRow(
@@ -901,29 +1138,5 @@ private fun SpeedLimitControlRow(
         testTagPrefix = testTagPrefix,
       )
     }
-  }
-}
-
-@Composable
-private fun CreatorInfoLine(icon: ImageVector, text: String) {
-  val colors = MiesTheme.colors
-  Row(
-    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Icon(
-      imageVector = icon,
-      contentDescription = null,
-      tint = colors.iconSecondary,
-      modifier = Modifier.size(13.dp),
-    )
-    Spacer(Modifier.width(MiesDimens.space2))
-    Text(
-      text = text,
-      style = MiesTheme.typography.caption,
-      color = colors.textSecondary,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis,
-    )
   }
 }

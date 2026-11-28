@@ -120,8 +120,8 @@ fun MiesRibbon(
         Modifier.fillMaxWidth()
           .padding(
             top = safePadding.topInset,
-            start = MiesDimens.space2 + safePadding.cutoutStart,
-            end = MiesDimens.space2 + safePadding.cutoutEnd,
+            start = maxOf(MiesDimens.space2, safePadding.cutoutStart),
+            end = maxOf(MiesDimens.space2, safePadding.cutoutEnd),
           )
           .height(48.dp),
       verticalAlignment = Alignment.CenterVertically,
@@ -192,8 +192,8 @@ fun MiesRibbon(
               .height(48.dp)
               .horizontalScroll(rememberScrollState())
               .padding(
-                start = MiesDimens.space2 + safePadding.cutoutStart,
-                end = MiesDimens.space2 + safePadding.cutoutEnd,
+                start = maxOf(MiesDimens.space2, safePadding.cutoutStart),
+                end = maxOf(MiesDimens.space2, safePadding.cutoutEnd),
               ),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(MiesDimens.space1),

@@ -83,8 +83,8 @@ fun MiesStatusBar(
         Modifier.fillMaxWidth()
           .heightIn(min = MiesDimens.statusBarMinHeight)
           .padding(
-            start = maxOf(MiesDimens.space3, safePadding.bottomStart),
-            end = maxOf(MiesDimens.space3, safePadding.bottomEnd),
+            start = maxOf(MiesDimens.space3, safePadding.cutoutStart),
+            end = maxOf(MiesDimens.space3, safePadding.cutoutEnd),
             top = 6.dp,
             bottom = 6.dp,
           ),

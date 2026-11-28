@@ -36,6 +36,7 @@ enum class MenuSection {
   APPEARANCE,
   SCHEDULER,
   SPEED_LIMITER,
+  SPEED_MONITOR,
   RESOURCE_USAGE,
 }
 
@@ -88,6 +89,22 @@ data class TorrentFileUi(
   val relativePath: String,
   val sizeLabel: String,
   val selected: Boolean = true,
+  val sizeBytes: Long = 0L,
+)
+
+@Immutable
+data class StagedTorrentPreviewUi(
+  val key: String,
+  val title: String,
+  val sourceUri: String,
+  val stagedTorrentPath: String? = null,
+  val infoHash: String? = null,
+  val trackers: List<String> = emptyList(),
+  val files: List<TorrentFileUi> = emptyList(),
+  val totalBytes: Long = 0L,
+  val isMagnet: Boolean = false,
+  val isFetchingMetadata: Boolean = false,
+  val metadataError: String? = null,
 )
 
 @Immutable
@@ -114,6 +131,20 @@ data class DownloadItemUi(
 )
 
 @Immutable
+data class SpeedSamplePoint(
+  val avgDownloadBps: Long,
+  val avgUploadBps: Long,
+)
+
+@Immutable
+data class SpeedMonitorHistory(
+  val currentAvgDownloadBps: Long = 0L,
+  val currentAvgUploadBps: Long = 0L,
+  val peakScaleBps: Long = 131_072L,
+  val points: List<SpeedSamplePoint> = emptyList(),
+)
+
+@Immutable
 data class DownloadManagerUiState(
   val themeMode: MiesThemeMode = MiesThemeMode.DARK,
   val accent: MiesAccent = MiesAccent.MUTED_BLUE,
@@ -137,7 +168,7 @@ data class DownloadManagerUiState(
   val defaultDownloadTreeUri: String? = null,
   val maxConcurrent: Int = 3,
   val defaultSegments: Int = 8,
-  val pauseOnMetered: Boolean = true,
+  val pauseOnMetered: Boolean = false,
   val autoStartQueue: Boolean = true,
   // Scheduler (Section 3 of Hamburger Menu)
   val schedulerEnabled: Boolean = false,
@@ -151,12 +182,15 @@ data class DownloadManagerUiState(
   val downloadLimitUnit: SpeedUnit = SpeedUnit.MB_S,
   val uploadLimitValue: Int = 512,
   val uploadLimitUnit: SpeedUnit = SpeedUnit.KB_S,
-  // Live aggregated transfer speeds
+  // Live aggregated transfer speeds & 8s moving-average chart history
   val totalDownloadBytesPerSec: Long = 0L,
   val totalUploadBytesPerSec: Long = 0L,
+  val speedMonitor: SpeedMonitorHistory = SpeedMonitorHistory(),
   // Workspace selection & dialogs
   val selectedIds: Set<String> = emptySet(),
   val inspectedItemId: String? = null,
+  val fetchingDetailsItemId: String? = null,
+  val detailsMetadataError: String? = null,
   val changeLocationTargetIds: Set<String> = emptySet(),
   val changeLocationDraft: String = "Downloads/iGet",
   val changeLocationTreeUriDraft: String? = null,
@@ -167,6 +201,8 @@ data class DownloadManagerUiState(
   val activeDialog: ActiveDialog = ActiveDialog.NONE,
   val addLinksDraft: String = "",
   val addSegmentsDraft: Int = 8,
+  val stagedTorrents: List<StagedTorrentPreviewUi> = emptyList(),
+  val addTorrentError: String? = null,
 ) {
   val scheduleStartFormatted: String
     get() = "%02d:%02d".format(scheduleStartHour, scheduleStartMinute)

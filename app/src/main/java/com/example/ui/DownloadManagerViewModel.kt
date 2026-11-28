@@ -6,28 +6,42 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppSettingsEntity
 import com.example.data.DownloadTaskEntity
+import com.example.data.StringListJson
+import com.example.data.TorrentFileEntity
+import com.example.data.formatTransferBytes
 import com.example.download.DownloadEngine
 import com.example.download.DownloadStorageHelper
+import com.example.download.MetadataPrefetchResult
+import com.example.download.TorrentEngine
 import com.example.ui.model.ActiveDialog
 import com.example.ui.model.AppLanguage
 import com.example.ui.model.DownloadItemUi
 import com.example.ui.model.DownloadManagerUiState
 import com.example.ui.model.DownloadSourceType
 import com.example.ui.model.DownloadStatus
+import com.example.ui.model.EnglishStrings
 import com.example.ui.model.LayoutMode
 import com.example.ui.model.MenuSection
+import com.example.ui.model.MiesStrings
+import com.example.ui.model.PersianStrings
 import com.example.ui.model.QueueOrderOption
 import com.example.ui.model.RibbonState
 import com.example.ui.model.RibbonTab
 import com.example.ui.model.SortOption
 import com.example.ui.model.SpeedUnit
+import com.example.ui.model.StagedTorrentPreviewUi
 import com.example.ui.model.StatusFilter
 import com.example.ui.model.TorrentFileUi
 import com.example.ui.theme.MiesAccent
 import com.example.ui.theme.MiesThemeMode
+import java.io.File
 import java.net.URLDecoder
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,14 +52,17 @@ import kotlinx.coroutines.launch
 class DownloadManagerViewModel(application: Application) : AndroidViewModel(application) {
   private val appContext = application.applicationContext
   private val engine = DownloadEngine.getInstance(appContext)
+  private val vmExceptionHandler = CoroutineExceptionHandler { _, _ -> }
 
   private val _uiState = MutableStateFlow(DownloadManagerUiState())
   val uiState: StateFlow<DownloadManagerUiState> = _uiState.asStateFlow()
 
   private var currentSettings = AppSettingsEntity()
+  private val magnetPreviewJobs = ConcurrentHashMap<String, Job>()
+  private var detailsMetadataJob: Job? = null
 
   init {
-    viewModelScope.launch {
+    viewModelScope.launch(vmExceptionHandler) {
       combine(
         engine.repository.allTasksFlow,
         engine.repository.settingsFlow,
@@ -97,6 +114,7 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
             uploadLimitUnit = settings.uploadLimitUnit,
             totalDownloadBytesPerSec = speedSnap.totalDownloadBps,
             totalUploadBytesPerSec = speedSnap.totalUploadBps,
+            speedMonitor = speedSnap.speedHistory,
             items = uiItems,
             selectedIds = prev.selectedIds.intersect(validIds),
             inspectedItemId = prev.inspectedItemId?.takeIf { it in validIds },
@@ -106,10 +124,21 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
     }
   }
 
+  override fun onCleared() {
+    magnetPreviewJobs.values.forEach { it.cancel() }
+    magnetPreviewJobs.clear()
+    detailsMetadataJob?.cancel()
+    DownloadStorageHelper.cleanupStagedTorrents(appContext)
+    super.onCleared()
+  }
+
+  private fun currentStrings(): MiesStrings =
+    if (_uiState.value.language == AppLanguage.PERSIAN) PersianStrings else EnglishStrings
+
   private fun persistSettings(transform: (AppSettingsEntity) -> AppSettingsEntity) {
     val updated = transform(currentSettings)
     currentSettings = updated
-    viewModelScope.launch { engine.applySettings(updated) }
+    viewModelScope.launch(vmExceptionHandler) { engine.applySettings(updated) }
   }
 
   fun setThemeMode(mode: MiesThemeMode) {
@@ -271,7 +300,7 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
             .map { it.id }
       }
     persistSettings { it.copy(queueOrder = order) }
-    viewModelScope.launch { engine.reorderTasks(reorderedIds) }
+    viewModelScope.launch(vmExceptionHandler) { engine.reorderTasks(reorderedIds) }
   }
 
   fun setDefaultDownloadFolder(path: String, treeUri: String? = null) {
@@ -294,7 +323,7 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
 
   fun updateItemSegments(id: String, segments: Int) {
     val clamped = segments.coerceIn(1, 32)
-    viewModelScope.launch { engine.updateSegmentsCount(id, clamped) }
+    viewModelScope.launch(vmExceptionHandler) { engine.updateSegmentsCount(id, clamped) }
   }
 
   fun togglePauseOnMetered(enabled: Boolean) {
@@ -388,7 +417,43 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
   }
 
   fun openItemDetails(id: String) {
-    _uiState.update { it.copy(inspectedItemId = id, activeDialog = ActiveDialog.ITEM_DETAILS) }
+    _uiState.update {
+      it.copy(
+        inspectedItemId = id,
+        activeDialog = ActiveDialog.ITEM_DETAILS,
+        fetchingDetailsItemId = null,
+        detailsMetadataError = null,
+      )
+    }
+  }
+
+  fun prefetchDetailsMetadata(itemId: String, forceRetry: Boolean = false) {
+    val item = _uiState.value.items.firstOrNull { it.id == itemId } ?: return
+    if (!isTorrentOrMagnet(item) || item.torrentFiles.isNotEmpty()) return
+    if (!forceRetry && _uiState.value.fetchingDetailsItemId == itemId && detailsMetadataJob?.isActive == true) {
+      return
+    }
+    detailsMetadataJob?.cancel()
+    _uiState.update { it.copy(fetchingDetailsItemId = itemId, detailsMetadataError = null) }
+    detailsMetadataJob =
+      viewModelScope.launch(Dispatchers.IO + vmExceptionHandler) {
+        val result = engine.prefetchTaskMetadata(itemId)
+        _uiState.update { state ->
+          if (state.fetchingDetailsItemId == itemId) {
+            state.copy(
+              fetchingDetailsItemId = null,
+              detailsMetadataError =
+                if (result == MetadataPrefetchResult.TIMED_OUT) {
+                  currentStrings().metadataUnavailable
+                } else {
+                  null
+                },
+            )
+          } else {
+            state
+          }
+        }
+      }
   }
 
   fun reorderByIds(draggedId: String, targetId: String) {
@@ -400,7 +465,7 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
     val moved = mutable.removeAt(fromIndex)
     mutable.add(toIndex, moved)
     persistSettings { it.copy(sortOption = SortOption.DATE_ADDED, queueOrder = QueueOrderOption.ORDER_ADDED) }
-    viewModelScope.launch { engine.reorderTasks(mutable) }
+    viewModelScope.launch(vmExceptionHandler) { engine.reorderTasks(mutable) }
   }
 
   fun moveToTop(id: String) {
@@ -410,7 +475,7 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
     mutable.removeAt(idx)
     mutable.add(0, id)
     persistSettings { it.copy(sortOption = SortOption.DATE_ADDED, queueOrder = QueueOrderOption.ORDER_ADDED) }
-    viewModelScope.launch { engine.reorderTasks(mutable) }
+    viewModelScope.launch(vmExceptionHandler) { engine.reorderTasks(mutable) }
   }
 
   fun moveToBottom(id: String) {
@@ -420,7 +485,7 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
     mutable.removeAt(idx)
     mutable.add(id)
     persistSettings { it.copy(sortOption = SortOption.DATE_ADDED, queueOrder = QueueOrderOption.ORDER_ADDED) }
-    viewModelScope.launch { engine.reorderTasks(mutable) }
+    viewModelScope.launch(vmExceptionHandler) { engine.reorderTasks(mutable) }
   }
 
   private fun isTorrentOrMagnet(item: DownloadItemUi): Boolean =
@@ -428,7 +493,7 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
 
   fun toggleItemStatusUi(id: String) {
     val item = _uiState.value.items.firstOrNull { it.id == id } ?: return
-    viewModelScope.launch {
+    viewModelScope.launch(vmExceptionHandler) {
       when (item.status) {
         DownloadStatus.DOWNLOADING -> engine.pauseTask(id)
         DownloadStatus.PAUSED,
@@ -444,29 +509,29 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
   }
 
   fun pauseIdUi(id: String) {
-    viewModelScope.launch { engine.pauseTask(id) }
+    viewModelScope.launch(vmExceptionHandler) { engine.pauseTask(id) }
   }
 
   fun stopIdUi(id: String) {
-    viewModelScope.launch { engine.stopTask(id) }
+    viewModelScope.launch(vmExceptionHandler) { engine.stopTask(id) }
   }
 
   fun startSelectedUi(forceStart: Boolean = false) {
     val selected = _uiState.value.selectedIds.toList()
     if (selected.isEmpty()) return
-    viewModelScope.launch {
+    viewModelScope.launch(vmExceptionHandler) {
       selected.forEach { id -> engine.startTask(id, forceStart = forceStart) }
     }
   }
 
   fun forceStartIdUi(id: String) {
-    viewModelScope.launch { engine.startTask(id, forceStart = true) }
+    viewModelScope.launch(vmExceptionHandler) { engine.startTask(id, forceStart = true) }
   }
 
   fun pauseSelectedUi() {
     val selected = _uiState.value.selectedIds.toList()
     if (selected.isEmpty()) return
-    viewModelScope.launch {
+    viewModelScope.launch(vmExceptionHandler) {
       selected.forEach { id -> engine.pauseTask(id) }
     }
   }
@@ -474,27 +539,27 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
   fun stopSelectedUi() {
     val selected = _uiState.value.selectedIds.toList()
     if (selected.isEmpty()) return
-    viewModelScope.launch {
+    viewModelScope.launch(vmExceptionHandler) {
       selected.forEach { id -> engine.stopTask(id) }
     }
   }
 
   fun startAllUi() {
-    viewModelScope.launch { engine.startAllEligible() }
+    viewModelScope.launch(vmExceptionHandler) { engine.startAllEligible() }
   }
 
   fun stopAllUi() {
-    viewModelScope.launch { engine.stopAllActive() }
+    viewModelScope.launch(vmExceptionHandler) { engine.stopAllActive() }
   }
 
   fun redownloadIdsUi(targetIds: Set<String>) {
     if (targetIds.isEmpty()) return
-    viewModelScope.launch { engine.redownload(targetIds) }
+    viewModelScope.launch(vmExceptionHandler) { engine.redownload(targetIds) }
   }
 
   fun forceRecheckIdsUi(targetIds: Set<String>) {
     if (targetIds.isEmpty()) return
-    viewModelScope.launch { engine.forceRecheck(targetIds) }
+    viewModelScope.launch(vmExceptionHandler) { engine.forceRecheck(targetIds) }
   }
 
   fun toggleTorrentFile(itemId: String, fileId: String) {
@@ -528,14 +593,34 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
   }
 
   private fun updateTorrentFiles(itemId: String, transform: (List<TorrentFileUi>) -> List<TorrentFileUi>) {
-    val item = _uiState.value.items.firstOrNull { it.id == itemId } ?: return
-    val nextFiles = transform(item.torrentFiles)
-    viewModelScope.launch { engine.updateTorrentFilesSelection(itemId, nextFiles) }
+    var updatedFiles: List<TorrentFileUi>? = null
+    _uiState.update { state ->
+      val currentItem = state.items.firstOrNull { it.id == itemId } ?: return@update state
+      val nextFiles = transform(currentItem.torrentFiles)
+      updatedFiles = nextFiles
+      val selectedTotal = nextFiles.filter { it.selected }.sumOf { it.sizeBytes }
+      state.copy(
+        items =
+          state.items.map { item ->
+            if (item.id == itemId) {
+              item.copy(
+                torrentFiles = nextFiles,
+                totalBytesApprox = selectedTotal,
+                totalLabel = if (selectedTotal > 0L) formatTransferBytes(selectedTotal) else "0 B",
+              )
+            } else {
+              item
+            }
+          }
+      )
+    }
+    val toPersist = updatedFiles ?: return
+    viewModelScope.launch(vmExceptionHandler) { engine.updateTorrentFilesSelection(itemId, toPersist) }
   }
 
   fun removeIdsUi(targetIds: Set<String>) {
     if (targetIds.isEmpty()) return
-    viewModelScope.launch { engine.removeTasks(targetIds, deleteFiles = false) }
+    viewModelScope.launch(vmExceptionHandler) { engine.removeTasks(targetIds, deleteFiles = false) }
   }
 
   fun openDeleteWithFilesDialog(targetIds: Set<String>) {
@@ -549,7 +634,7 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
     val targets = _uiState.value.deleteWithFilesTargetIds
     _uiState.update { it.copy(deleteWithFilesTargetIds = emptySet(), activeDialog = ActiveDialog.NONE) }
     if (targets.isNotEmpty()) {
-      viewModelScope.launch { engine.removeTasks(targets, deleteFiles = true) }
+      viewModelScope.launch(vmExceptionHandler) { engine.removeTasks(targets, deleteFiles = true) }
     }
   }
 
@@ -588,7 +673,7 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
       )
     }
     if (targets.isNotEmpty()) {
-      viewModelScope.launch { engine.updateLocation(targets, newPath, newTreeUri) }
+      viewModelScope.launch(vmExceptionHandler) { engine.updateLocation(targets, newPath, newTreeUri) }
     }
   }
 
@@ -612,13 +697,17 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
     val itemId = state.editTrackersItemId ?: return
     val cleaned = state.editTrackersDraft.lines().map { it.trim() }.filter { it.isNotEmpty() }
     _uiState.update { it.copy(editTrackersItemId = null, activeDialog = ActiveDialog.NONE) }
-    viewModelScope.launch { engine.updateTrackers(itemId, cleaned) }
+    viewModelScope.launch(vmExceptionHandler) { engine.updateTrackers(itemId, cleaned) }
   }
 
   fun openDialog(dialog: ActiveDialog) {
     _uiState.update {
       if (dialog == ActiveDialog.ADD_DOWNLOAD) {
-        it.copy(activeDialog = dialog, addSegmentsDraft = it.defaultSegments)
+        it.copy(
+          activeDialog = dialog,
+          addSegmentsDraft = it.defaultSegments,
+          addTorrentError = null,
+        )
       } else {
         it.copy(activeDialog = dialog)
       }
@@ -626,20 +715,300 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
   }
 
   fun dismissDialog() {
-    _uiState.update { it.copy(activeDialog = ActiveDialog.NONE) }
+    detailsMetadataJob?.cancel()
+    detailsMetadataJob = null
+    _uiState.update {
+      it.copy(
+        activeDialog = ActiveDialog.NONE,
+        fetchingDetailsItemId = null,
+        detailsMetadataError = null,
+        addTorrentError = null,
+      )
+    }
   }
 
   fun updateAddLinksDraft(text: String) {
-    _uiState.update { it.copy(addLinksDraft = text) }
+    _uiState.update { it.copy(addLinksDraft = text, addTorrentError = null) }
+    syncMagnetsFromDraft(text)
   }
 
   fun appendLinkToDraft(text: String) {
     val clean = text.trim()
     if (clean.isEmpty()) return
+    var nextText = ""
     _uiState.update { state ->
       val existing = state.addLinksDraft.trimEnd()
-      val next = if (existing.isEmpty()) clean else "$existing\n$clean"
-      state.copy(addLinksDraft = next)
+      nextText = if (existing.isEmpty()) clean else "$existing\n$clean"
+      state.copy(addLinksDraft = nextText, addTorrentError = null)
+    }
+    syncMagnetsFromDraft(nextText)
+  }
+
+  fun onPickTorrentUri(uri: Uri) {
+    _uiState.update { it.copy(addTorrentError = null) }
+    viewModelScope.launch(Dispatchers.IO + vmExceptionHandler) {
+      val uriStr = uri.toString()
+      val bytes = DownloadStorageHelper.readBytesFromUriOrFile(appContext, uriStr)
+      if (bytes == null || bytes.isEmpty()) {
+        _uiState.update { it.copy(addTorrentError = currentStrings().invalidTorrentFile) }
+        return@launch
+      }
+      val parsed = engine.parseTorrentBytes(bytes)
+      if (parsed == null) {
+        _uiState.update { it.copy(addTorrentError = currentStrings().invalidTorrentFile) }
+        return@launch
+      }
+      val fallbackName = DownloadStorageHelper.resolveUriDisplayName(appContext, uri)
+      val key =
+        if (parsed.infoHashHex.isNotBlank()) "torrent:${parsed.infoHashHex}"
+        else "torrent:${UUID.randomUUID()}"
+      val stagedFile = DownloadStorageHelper.stagedTorrentFile(appContext, key.replace(':', '_'))
+      val wrote = runCatching {
+        stagedFile.parentFile?.mkdirs()
+        stagedFile.writeBytes(parsed.bencodedBytes)
+      }.isSuccess
+      if (!wrote) {
+        _uiState.update { it.copy(addTorrentError = currentStrings().invalidTorrentFile) }
+        return@launch
+      }
+
+      val uiFiles =
+        parsed.files.map { entry ->
+          TorrentFileUi(
+            id = "$key:${entry.fileIndex}",
+            relativePath = entry.relativePath,
+            sizeLabel = formatTransferBytes(entry.sizeBytes),
+            selected = true,
+            sizeBytes = entry.sizeBytes,
+          )
+        }
+      val preview =
+        StagedTorrentPreviewUi(
+          key = key,
+          title = parsed.name.ifBlank { fallbackName ?: "package.torrent" },
+          sourceUri = uriStr,
+          stagedTorrentPath = stagedFile.absolutePath,
+          infoHash = parsed.infoHashHex.ifBlank { null },
+          trackers = parsed.trackers,
+          files = uiFiles,
+          totalBytes = parsed.totalBytes,
+          isMagnet = false,
+          isFetchingMetadata = false,
+          metadataError = null,
+        )
+
+      _uiState.update { state ->
+        val filtered = state.stagedTorrents.filterNot { it.key == key }
+        state.copy(
+          stagedTorrents = filtered + preview,
+          addTorrentError = null,
+        )
+      }
+    }
+  }
+
+  private fun magnetKeyFor(rawMagnet: String): String {
+    val hash = TorrentEngine.extractMagnetInfoHash(rawMagnet)
+    return if (!hash.isNullOrBlank()) "magnet:$hash" else "magnet:${rawMagnet.hashCode()}"
+  }
+
+  private fun syncMagnetsFromDraft(rawDraft: String) {
+    val parsedMagnets =
+      parseMixedLinks(rawDraft)
+        .filter { detectSourceType(it) == DownloadSourceType.MAGNET }
+        .associateBy { magnetKeyFor(it) }
+
+    val existingByKey = _uiState.value.stagedTorrents.associateBy { it.key }
+    val newMagnetsToFetch = mutableListOf<Pair<String, String>>()
+
+    // Cancel background metadata fetches for magnets removed from text field
+    existingByKey.keys
+      .filter { it.startsWith("magnet:") && it !in parsedMagnets }
+      .forEach { removedKey -> magnetPreviewJobs.remove(removedKey)?.cancel() }
+
+    val updatedMagnets =
+      parsedMagnets.entries.mapIndexed { idx, (key, magnetUri) ->
+        val existing = existingByKey[key]
+        if (existing != null) {
+          existing
+        } else {
+          newMagnetsToFetch.add(key to magnetUri)
+          StagedTorrentPreviewUi(
+            key = key,
+            title = extractDisplayName(magnetUri, DownloadSourceType.MAGNET, idx + 1),
+            sourceUri = magnetUri,
+            infoHash = TorrentEngine.extractMagnetInfoHash(magnetUri),
+            trackers = TorrentEngine.extractMagnetTrackers(magnetUri),
+            files = emptyList(),
+            totalBytes = 0L,
+            isMagnet = true,
+            isFetchingMetadata = true,
+            metadataError = null,
+          )
+        }
+      }
+
+    _uiState.update { state ->
+      val localTorrents = state.stagedTorrents.filter { !it.isMagnet }
+      state.copy(stagedTorrents = localTorrents + updatedMagnets)
+    }
+
+    newMagnetsToFetch.forEach { (key, uri) ->
+      startMagnetPreviewFetch(key, uri, debounceMs = 350L)
+    }
+  }
+
+  fun retryStagedTorrent(key: String) {
+    val preview = _uiState.value.stagedTorrents.firstOrNull { it.key == key } ?: return
+    if (!preview.isMagnet) return
+    startMagnetPreviewFetch(preview.key, preview.sourceUri, debounceMs = 0L)
+  }
+
+  private fun startMagnetPreviewFetch(key: String, magnetUri: String, debounceMs: Long) {
+    magnetPreviewJobs.remove(key)?.cancel()
+    _uiState.update { state ->
+      state.copy(
+        stagedTorrents =
+          state.stagedTorrents.map { item ->
+            if (item.key == key) item.copy(isFetchingMetadata = true, metadataError = null)
+            else item
+          }
+      )
+    }
+    val job =
+      viewModelScope.launch(Dispatchers.IO + vmExceptionHandler) {
+        if (debounceMs > 0L) delay(debounceMs)
+        val parsed = engine.fetchMagnetMetadata(magnetUri, timeoutSeconds = 25)
+        if (parsed == null) {
+          _uiState.update { state ->
+            state.copy(
+              stagedTorrents =
+                state.stagedTorrents.map { item ->
+                  if (item.key == key) {
+                    item.copy(
+                      isFetchingMetadata = false,
+                      metadataError = currentStrings().metadataUnavailable,
+                    )
+                  } else {
+                    item
+                  }
+                }
+            )
+          }
+          return@launch
+        }
+
+        val stagedFile = DownloadStorageHelper.stagedTorrentFile(appContext, key.replace(':', '_'))
+        val wrote = runCatching {
+          stagedFile.parentFile?.mkdirs()
+          stagedFile.writeBytes(parsed.bencodedBytes)
+        }.isSuccess
+
+        _uiState.update { state ->
+          val existing = state.stagedTorrents.firstOrNull { it.key == key } ?: return@update state
+          val prevSelById = existing.files.associate { it.id to it.selected }
+          val uiFiles =
+            parsed.files.map { entry ->
+              val fid = "$key:${entry.fileIndex}"
+              TorrentFileUi(
+                id = fid,
+                relativePath = entry.relativePath,
+                sizeLabel = formatTransferBytes(entry.sizeBytes),
+                selected = prevSelById[fid] ?: true,
+                sizeBytes = entry.sizeBytes,
+              )
+            }
+          state.copy(
+            stagedTorrents =
+              state.stagedTorrents.map { item ->
+                if (item.key != key) {
+                  item
+                } else {
+                  item.copy(
+                    title = parsed.name.ifBlank { item.title },
+                    stagedTorrentPath = if (wrote) stagedFile.absolutePath else item.stagedTorrentPath,
+                    infoHash = parsed.infoHashHex.ifBlank { item.infoHash },
+                    trackers = parsed.trackers.ifEmpty { item.trackers },
+                    files = uiFiles,
+                    totalBytes = parsed.totalBytes,
+                    isFetchingMetadata = false,
+                    metadataError = null,
+                  )
+                }
+              }
+          )
+        }
+      }
+    magnetPreviewJobs[key] = job
+  }
+
+  fun toggleStagedTorrentFile(key: String, fileId: String) {
+    updateStagedFiles(key) { files ->
+      files.map { f -> if (f.id == fileId) f.copy(selected = !f.selected) else f }
+    }
+  }
+
+  fun toggleStagedTorrentFolder(key: String, folderPrefix: String) {
+    updateStagedFiles(key) { files ->
+      val prefix = "$folderPrefix/"
+      val matching = files.filter { it.relativePath.startsWith(prefix) }
+      val allSelected = matching.isNotEmpty() && matching.all { it.selected }
+      val targetState = !allSelected
+      files.map { f ->
+        if (f.relativePath.startsWith(prefix)) f.copy(selected = targetState) else f
+      }
+    }
+  }
+
+  fun selectAllStagedTorrentFiles(key: String) {
+    updateStagedFiles(key) { files -> files.map { it.copy(selected = true) } }
+  }
+
+  fun selectNoStagedTorrentFiles(key: String) {
+    updateStagedFiles(key) { files -> files.map { it.copy(selected = false) } }
+  }
+
+  fun invertStagedTorrentFiles(key: String) {
+    updateStagedFiles(key) { files -> files.map { it.copy(selected = !it.selected) } }
+  }
+
+  private fun updateStagedFiles(key: String, transform: (List<TorrentFileUi>) -> List<TorrentFileUi>) {
+    _uiState.update { state ->
+      state.copy(
+        stagedTorrents =
+          state.stagedTorrents.map { preview ->
+            if (preview.key == key) preview.copy(files = transform(preview.files)) else preview
+          }
+      )
+    }
+  }
+
+  fun removeStagedTorrent(key: String) {
+    magnetPreviewJobs.remove(key)?.cancel()
+    val target = _uiState.value.stagedTorrents.firstOrNull { it.key == key }
+    _uiState.update { state ->
+      val nextDraft =
+        if (target != null && target.isMagnet) {
+          state.addLinksDraft
+            .lines()
+            .filterNot { line ->
+              val trimmed = line.trim()
+              detectSourceType(trimmed) == DownloadSourceType.MAGNET &&
+                magnetKeyFor(trimmed) == key
+            }
+            .joinToString("\n")
+        } else {
+          state.addLinksDraft
+        }
+      state.copy(
+        addLinksDraft = nextDraft,
+        stagedTorrents = state.stagedTorrents.filterNot { it.key == key },
+      )
+    }
+    target?.stagedTorrentPath?.let { path ->
+      viewModelScope.launch(Dispatchers.IO + vmExceptionHandler) {
+        runCatching { File(path).delete() }
+      }
     }
   }
 
@@ -649,33 +1018,113 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
 
   fun confirmAddLinks(startImmediately: Boolean) {
     val state = _uiState.value
-    val entries = parseMixedLinks(state.addLinksDraft)
-    if (entries.isEmpty()) return
+    val nonMagnetEntries =
+      parseMixedLinks(state.addLinksDraft)
+        .filter { detectSourceType(it) != DownloadSourceType.MAGNET }
+    val stagedTorrents = state.stagedTorrents
+    val totalNew = nonMagnetEntries.size + stagedTorrents.size
+    if (totalNew == 0) return
 
-    val minSort = (state.items.minOfOrNull { it.hashCode() } ?: 0)
-    val baseSortOrder = -state.items.size - entries.size
+    magnetPreviewJobs.values.forEach { it.cancel() }
+    magnetPreviewJobs.clear()
+
+    val baseSortOrder = -state.items.size - totalNew
     val defaultSegments = state.addSegmentsDraft.coerceIn(1, 32)
     val defaultFolder = state.defaultDownloadFolder
     val defaultTreeUri = state.defaultDownloadTreeUri
 
-    _uiState.update { it.copy(activeDialog = ActiveDialog.NONE, addLinksDraft = "") }
+    _uiState.update {
+      it.copy(
+        activeDialog = ActiveDialog.NONE,
+        addLinksDraft = "",
+        stagedTorrents = emptyList(),
+        addTorrentError = null,
+      )
+    }
 
-    viewModelScope.launch(Dispatchers.IO) {
-      val entities =
-        entries.mapIndexed { idx, raw ->
-          val taskId = UUID.randomUUID().toString()
-          val sourceType = detectSourceType(raw)
-          val resolvedName =
-            if (raw.startsWith("content://")) {
-              DownloadStorageHelper.resolveUriDisplayName(appContext, Uri.parse(raw))
-                ?: extractDisplayName(raw, sourceType, idx + 1)
-            } else {
-              extractDisplayName(raw, sourceType, idx + 1)
+    viewModelScope.launch(Dispatchers.IO + vmExceptionHandler) {
+      val entities = mutableListOf<DownloadTaskEntity>()
+      val preselectedFiles = mutableMapOf<String, List<TorrentFileEntity>>()
+      var offset = 0
+
+      stagedTorrents.forEach { staged ->
+        val taskId = UUID.randomUUID().toString()
+        val sourceType =
+          if (staged.isMagnet) DownloadSourceType.MAGNET else DownloadSourceType.TORRENT
+        val taskTorrentFile = DownloadStorageHelper.torrentFileForTask(appContext, taskId)
+        val copiedTorrentPath =
+          staged.stagedTorrentPath
+            ?.let { File(it) }
+            ?.takeIf { it.exists() }
+            ?.let { src ->
+              runCatching {
+                taskTorrentFile.parentFile?.mkdirs()
+                src.copyTo(taskTorrentFile, overwrite = true)
+                taskTorrentFile.absolutePath
+              }.getOrNull()
             }
-          val host = extractSourceHost(raw, sourceType)
+
+        val fileEntities =
+          staged.files.mapIndexed { idx, uiFile ->
+            val parsedIdx = uiFile.id.substringAfterLast(':').toIntOrNull() ?: idx
+            TorrentFileEntity(
+              taskId = taskId,
+              fileIndex = parsedIdx,
+              relativePath = uiFile.relativePath,
+              sizeBytes = uiFile.sizeBytes,
+              downloadedBytes = 0L,
+              selected = uiFile.selected,
+            )
+          }
+        if (fileEntities.isNotEmpty()) {
+          preselectedFiles[taskId] = fileEntities
+        }
+        val selectedTotal = fileEntities.filter { it.selected }.sumOf { it.sizeBytes }
+        val resolvedTotal =
+          when {
+            fileEntities.isNotEmpty() -> selectedTotal
+            else -> staged.totalBytes
+          }
+
+        entities.add(
           DownloadTaskEntity(
             id = taskId,
-            sortOrder = baseSortOrder + idx + minSort.coerceAtMost(0) * 0,
+            sortOrder = baseSortOrder + offset,
+            fileName = staged.title,
+            sourceHost = if (staged.isMagnet) "Magnet / DHT Swarm" else "Local .torrent file",
+            sourceUrl = staged.sourceUri,
+            sourceType = sourceType,
+            status = if (startImmediately) DownloadStatus.DOWNLOADING else DownloadStatus.QUEUED,
+            savePath = defaultFolder,
+            saveTreeUri = defaultTreeUri,
+            downloadedBytes = 0L,
+            totalBytes = resolvedTotal,
+            segments = defaultSegments,
+            trackersJson = StringListJson.encode(staged.trackers),
+            infoHash = staged.infoHash,
+            torrentFilePath = copiedTorrentPath,
+            statusNote = if (startImmediately) "Connecting..." else null,
+            createdAtMs = System.currentTimeMillis() + offset,
+          )
+        )
+        offset++
+      }
+
+      nonMagnetEntries.forEach { raw ->
+        val taskId = UUID.randomUUID().toString()
+        val sourceType = detectSourceType(raw)
+        val resolvedName =
+          if (raw.startsWith("content://")) {
+            DownloadStorageHelper.resolveUriDisplayName(appContext, Uri.parse(raw))
+              ?: extractDisplayName(raw, sourceType, offset + 1)
+          } else {
+            extractDisplayName(raw, sourceType, offset + 1)
+          }
+        val host = extractSourceHost(raw, sourceType)
+        entities.add(
+          DownloadTaskEntity(
+            id = taskId,
+            sortOrder = baseSortOrder + offset,
             fileName = resolvedName,
             sourceHost = host,
             sourceUrl = raw,
@@ -688,10 +1137,18 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
             segments = defaultSegments,
             trackersJson = "[]",
             statusNote = if (startImmediately) "Connecting..." else null,
-            createdAtMs = System.currentTimeMillis() + idx,
+            createdAtMs = System.currentTimeMillis() + offset,
           )
-        }
-      engine.addTasks(entities, startImmediately = startImmediately)
+        )
+        offset++
+      }
+
+      engine.addTasks(
+        newTasks = entities,
+        preselectedFilesByTaskId = preselectedFiles,
+        startImmediately = startImmediately,
+      )
+      DownloadStorageHelper.cleanupStagedTorrents(appContext)
     }
   }
 
@@ -719,7 +1176,17 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
     fun parseMixedLinks(rawText: String): List<String> =
       rawText
         .split('\n', '\r', ';')
-        .flatMap { line -> line.trim().split(Regex("\\s+")) }
+        .flatMap { line ->
+          val trimmed = line.trim()
+          if (
+            trimmed.startsWith("content://", ignoreCase = true) ||
+              trimmed.startsWith("file://", ignoreCase = true)
+          ) {
+            listOf(trimmed)
+          } else {
+            trimmed.split(Regex("\\s+"))
+          }
+        }
         .map { it.trim().trim(',') }
         .filter {
           it.startsWith("http://", ignoreCase = true) ||

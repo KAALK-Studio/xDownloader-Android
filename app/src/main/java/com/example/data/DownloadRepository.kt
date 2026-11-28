@@ -41,6 +41,25 @@ class DownloadRepository(private val dao: DownloadDao) {
     note: String?,
   ) = dao.updateTaskStatus(id, status, seeding, forced, note)
 
+  suspend fun updateTaskProgress(
+    id: String,
+    downloadedBytes: Long,
+    totalBytes: Long,
+    statusNote: String?,
+  ) = dao.updateTaskProgress(id, downloadedBytes, totalBytes, statusNote)
+
+  suspend fun updateTaskTotalBytes(id: String, totalBytes: Long) =
+    dao.updateTaskTotalBytes(id, totalBytes)
+
+  suspend fun updateTaskTrackers(id: String, trackersJson: String) =
+    dao.updateTaskTrackers(id, trackersJson)
+
+  suspend fun updateTaskSegments(id: String, segments: Int) =
+    dao.updateTaskSegments(id, segments)
+
+  suspend fun updateTaskLocation(id: String, savePath: String, saveTreeUri: String?) =
+    dao.updateTaskLocation(id, savePath, saveTreeUri)
+
   suspend fun getSettings(): AppSettingsEntity = dao.getSettings() ?: AppSettingsEntity()
 
   suspend fun saveSettings(settings: AppSettingsEntity) = dao.upsertSettings(settings)

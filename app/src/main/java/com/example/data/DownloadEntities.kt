@@ -119,7 +119,7 @@ data class AppSettingsEntity(
   val defaultDownloadTreeUri: String? = null,
   val maxConcurrent: Int = 3,
   val defaultSegments: Int = 8,
-  val pauseOnMetered: Boolean = true,
+  val pauseOnMetered: Boolean = false,
   val autoStartQueue: Boolean = true,
   val schedulerEnabled: Boolean = false,
   val scheduleStartHour: Int = 1,

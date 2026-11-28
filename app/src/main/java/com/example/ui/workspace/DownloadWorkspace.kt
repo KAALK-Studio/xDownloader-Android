@@ -172,8 +172,8 @@ fun DownloadWorkspace(
           }
         }
         .padding(
-          start = MiesDimens.space2 + safePadding.cutoutStart,
-          end = MiesDimens.space2 + safePadding.cutoutEnd,
+          start = maxOf(MiesDimens.space2, safePadding.cutoutStart),
+          end = maxOf(MiesDimens.space2, safePadding.cutoutEnd),
           top = topPad,
           bottom = bottomPad,
         ),

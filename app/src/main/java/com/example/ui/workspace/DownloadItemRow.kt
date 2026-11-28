@@ -59,6 +59,7 @@ import com.example.ui.model.DownloadItemUi
 import com.example.ui.model.DownloadSourceType
 import com.example.ui.model.DownloadStatus
 import com.example.ui.model.downloadStatusLabel
+import com.example.ui.model.localizeStatusNote
 import com.example.ui.theme.MiesDimens
 import com.example.ui.theme.MiesTheme
 import kotlin.math.roundToInt
@@ -265,9 +266,10 @@ fun DownloadListRow(
           modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.CenterVertically,
         ) {
+          val localizedNote = strings.localizeStatusNote(item.statusNote)
           val transferText =
             when {
-              item.statusNote != null && item.status == DownloadStatus.FAILED -> item.statusNote
+              localizedNote != null && item.status == DownloadStatus.FAILED -> localizedNote
               item.status == DownloadStatus.DOWNLOADING && item.forceStarted ->
                 "${item.downloadedLabel} / ${item.totalLabel} · ${item.speedLabel} · ${strings.forceTag}"
               item.status == DownloadStatus.DOWNLOADING ->
@@ -277,11 +279,15 @@ fun DownloadListRow(
               item.status == DownloadStatus.STOPPED ->
                 "${item.downloadedLabel} / ${item.totalLabel} · ${strings.stoppedTag}"
               item.status == DownloadStatus.QUEUED ->
-                "${item.totalLabel} · ${item.sourceType.label} · ${strings.statusQueued}"
+                if (!localizedNote.isNullOrBlank()) {
+                  "${item.totalLabel} · $localizedNote"
+                } else {
+                  "${item.totalLabel} · ${item.sourceType.label} · ${strings.statusQueued}"
+                }
               item.status == DownloadStatus.COMPLETED && item.isSeeding ->
                 "${item.totalLabel} · ${item.speedLabel} · ${strings.seeding}"
               item.status == DownloadStatus.COMPLETED ->
-                item.statusNote ?: "${item.totalLabel} · ${item.sourceType.label}"
+                localizedNote ?: "${item.totalLabel} · ${item.sourceType.label}"
               else -> "${item.downloadedLabel} / ${item.totalLabel} · ${strings.statusFailed}"
             }
 
@@ -503,14 +509,17 @@ fun DownloadGridCard(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
     ) {
+      val gridNote = strings.localizeStatusNote(item.statusNote)
       Text(
         text =
-          if (item.status == DownloadStatus.DOWNLOADING || item.isSeeding) {
-            item.speedLabel
-          } else {
-            strings.downloadStatusLabel(item.status)
+          when {
+            item.status == DownloadStatus.DOWNLOADING || item.isSeeding -> item.speedLabel
+            item.status == DownloadStatus.QUEUED && !gridNote.isNullOrBlank() -> gridNote
+            else -> strings.downloadStatusLabel(item.status)
           },
         style = MiesTheme.typography.caption,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         color =
           when {
             item.isSeeding -> colors.accent

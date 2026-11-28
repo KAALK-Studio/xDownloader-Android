@@ -21,10 +21,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,10 +39,13 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.formatTransferBytes
+import com.example.download.DownloadStorageHelper
 import com.example.ui.DownloadManagerViewModel
 import com.example.ui.components.MiesAdaptiveActionButton
 import com.example.ui.components.MiesCheckbox
 import com.example.ui.components.MiesDialog
+import com.example.ui.components.MiesIconButton
 import com.example.ui.components.MiesIcons
 import com.example.ui.components.MiesLinearProgressBar
 import com.example.ui.components.MiesNumericStepper
@@ -53,6 +58,7 @@ import com.example.ui.model.DownloadItemUi
 import com.example.ui.model.DownloadManagerUiState
 import com.example.ui.model.DownloadSourceType
 import com.example.ui.model.DownloadStatus
+import com.example.ui.model.StagedTorrentPreviewUi
 import com.example.ui.model.TorrentFileUi
 import com.example.ui.model.downloadStatusLabel
 import com.example.ui.theme.MiesDimens
@@ -65,9 +71,18 @@ fun DownloadDialogsHost(
   onDismiss: () -> Unit,
   onUpdateAddLinksDraft: (String) -> Unit,
   onAppendLinkToDraft: (String) -> Unit,
+  onPickTorrentUri: (Uri) -> Unit,
+  onRemoveStagedTorrent: (String) -> Unit,
+  onRetryStagedTorrent: (String) -> Unit,
+  onToggleStagedTorrentFile: (String, String) -> Unit,
+  onToggleStagedTorrentFolder: (String, String) -> Unit,
+  onSelectAllStagedTorrentFiles: (String) -> Unit,
+  onSelectNoStagedTorrentFiles: (String) -> Unit,
+  onInvertStagedTorrentFiles: (String) -> Unit,
   onUpdateAddSegmentsDraft: (Int) -> Unit,
   onConfirmAddToQueue: () -> Unit,
   onConfirmAddAndStart: () -> Unit,
+  onPrefetchDetailsMetadata: (String, Boolean) -> Unit,
   onToggleItemStatus: (String) -> Unit,
   onPauseItem: (String) -> Unit,
   onStopItem: (String) -> Unit,
@@ -103,6 +118,14 @@ fun DownloadDialogsHost(
         onDismiss = onDismiss,
         onUpdateLinksDraft = onUpdateAddLinksDraft,
         onAppendLinkToDraft = onAppendLinkToDraft,
+        onPickTorrentUri = onPickTorrentUri,
+        onRemoveStagedTorrent = onRemoveStagedTorrent,
+        onRetryStagedTorrent = onRetryStagedTorrent,
+        onToggleStagedTorrentFile = onToggleStagedTorrentFile,
+        onToggleStagedTorrentFolder = onToggleStagedTorrentFolder,
+        onSelectAllStagedTorrentFiles = onSelectAllStagedTorrentFiles,
+        onSelectNoStagedTorrentFiles = onSelectNoStagedTorrentFiles,
+        onInvertStagedTorrentFiles = onInvertStagedTorrentFiles,
         onUpdateSegments = onUpdateAddSegmentsDraft,
         onAddToQueue = onConfirmAddToQueue,
         onStartNow = onConfirmAddAndStart,
@@ -112,9 +135,12 @@ fun DownloadDialogsHost(
       if (item != null) {
         ItemDetailsDialog(
           item = item,
+          isFetchingMetadata = state.fetchingDetailsItemId == item.id,
+          metadataError = state.detailsMetadataError,
           showLabels = showLabels,
           showIcons = showIcons,
           onDismiss = onDismiss,
+          onPrefetchMetadata = { force -> onPrefetchDetailsMetadata(item.id, force) },
           onToggleStatus = { onToggleItemStatus(item.id) },
           onPauseItem = { onPauseItem(item.id) },
           onStopItem = { onStopItem(item.id) },
@@ -174,6 +200,14 @@ private fun AddDownloadDialog(
   onDismiss: () -> Unit,
   onUpdateLinksDraft: (String) -> Unit,
   onAppendLinkToDraft: (String) -> Unit,
+  onPickTorrentUri: (Uri) -> Unit,
+  onRemoveStagedTorrent: (String) -> Unit,
+  onRetryStagedTorrent: (String) -> Unit,
+  onToggleStagedTorrentFile: (String, String) -> Unit,
+  onToggleStagedTorrentFolder: (String, String) -> Unit,
+  onSelectAllStagedTorrentFiles: (String) -> Unit,
+  onSelectNoStagedTorrentFiles: (String) -> Unit,
+  onInvertStagedTorrentFiles: (String) -> Unit,
   onUpdateSegments: (Int) -> Unit,
   onAddToQueue: () -> Unit,
   onStartNow: () -> Unit,
@@ -186,13 +220,7 @@ private fun AddDownloadDialog(
   val torrentPickerLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
       if (uri != null) {
-        runCatching {
-          context.contentResolver.takePersistableUriPermission(
-            uri,
-            Intent.FLAG_GRANT_READ_URI_PERMISSION,
-          )
-        }
-        onAppendLinkToDraft(uri.toString())
+        onPickTorrentUri(uri)
       }
     }
 
@@ -200,9 +228,11 @@ private fun AddDownloadDialog(
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
       if (uri != null) {
         val text =
-          runCatching {
-            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-          }.getOrNull()
+          DownloadStorageHelper.readBytesFromUriOrFile(
+            context = context,
+            rawSource = uri.toString(),
+            maxBytes = 2L * 1024L * 1024L,
+          )?.decodeToString()
         if (!text.isNullOrBlank()) {
           onAppendLinkToDraft(text)
         }
@@ -212,14 +242,19 @@ private fun AddDownloadDialog(
   val parsedLinks = remember(state.addLinksDraft) {
     DownloadManagerViewModel.parseMixedLinks(state.addLinksDraft)
   }
-  val counts = remember(parsedLinks) {
-    val types = parsedLinks.map { DownloadManagerViewModel.detectSourceType(it) }
-    Triple(
-      types.count { it == DownloadSourceType.HTTP },
-      types.count { it == DownloadSourceType.MAGNET },
-      types.count { it == DownloadSourceType.TORRENT },
-    )
+  val counts = remember(parsedLinks, state.stagedTorrents) {
+    val nonMagnetTypes =
+      parsedLinks
+        .map { DownloadManagerViewModel.detectSourceType(it) }
+        .filter { it != DownloadSourceType.MAGNET }
+    val httpCount = nonMagnetTypes.count { it == DownloadSourceType.HTTP }
+    val magnetCount = state.stagedTorrents.count { it.isMagnet }
+    val torrentCount =
+      nonMagnetTypes.count { it == DownloadSourceType.TORRENT } +
+        state.stagedTorrents.count { !it.isMagnet }
+    Triple(httpCount, magnetCount, torrentCount)
   }
+  val totalDetected = counts.first + counts.second + counts.third
 
   MiesDialog(
     title = strings.addDownloadsTitle,
@@ -230,17 +265,22 @@ private fun AddDownloadDialog(
         text = strings.queueAction,
         icon = if (showIcons) MiesIcons.Plus else null,
         onClick = onAddToQueue,
+        enabled = totalDetected > 0,
         testTag = "add_dialog_queue",
       )
       MiesPrimaryButton(
         text = strings.start,
         icon = if (showIcons) MiesIcons.Play else null,
         onClick = onStartNow,
+        enabled = totalDetected > 0,
         testTag = "add_dialog_start",
       )
     },
   ) {
-    Column(verticalArrangement = Arrangement.spacedBy(MiesDimens.space3)) {
+    Column(
+      modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+      verticalArrangement = Arrangement.spacedBy(MiesDimens.space3),
+    ) {
       MiesTextField(
         value = state.addLinksDraft,
         onValueChange = onUpdateLinksDraft,
@@ -248,8 +288,8 @@ private fun AddDownloadDialog(
         placeholder =
           "https://example.org/archive.tar.zst\nmagnet:?xt=urn:btih:...\nhttps://mirror.org/distro.torrent",
         singleLine = false,
-        minLines = 4,
-        maxLines = 7,
+        minLines = 3,
+        maxLines = 6,
         leadingIcon = MiesIcons.Link,
         testTag = "add_url_field",
       )
@@ -268,7 +308,7 @@ private fun AddDownloadDialog(
           showIcon = showIcons,
           buttonSize = 38.dp,
           onClick = {
-            val clipText = clipboardManager.getText()?.text.orEmpty()
+            val clipText = runCatching { clipboardManager.getText()?.text.orEmpty() }.getOrDefault("")
             if (clipText.isNotBlank()) {
               onAppendLinkToDraft(clipText)
             }
@@ -283,7 +323,9 @@ private fun AddDownloadDialog(
           showIcon = showIcons,
           buttonSize = 38.dp,
           onClick = {
-            torrentPickerLauncher.launch(arrayOf("application/x-bittorrent", "*/*"))
+            runCatching {
+              torrentPickerLauncher.launch(arrayOf("application/x-bittorrent", "*/*"))
+            }
           },
           testTag = "add_dialog_torrent_btn",
         )
@@ -295,24 +337,77 @@ private fun AddDownloadDialog(
           showIcon = showIcons,
           buttonSize = 38.dp,
           onClick = {
-            listImportLauncher.launch(arrayOf("text/plain", "application/json", "*/*"))
+            runCatching {
+              listImportLauncher.launch(arrayOf("text/plain", "application/json", "*/*"))
+            }
           },
           testTag = "add_dialog_import_btn",
         )
       }
 
+      if (state.addTorrentError != null) {
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .clip(RoundedCornerShape(MiesDimens.radiusButton))
+              .background(colors.accentContainer)
+              .border(
+                MiesDimens.borderWidth,
+                colors.accent,
+                RoundedCornerShape(MiesDimens.radiusButton),
+              )
+              .padding(horizontal = MiesDimens.space2, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = MiesIcons.AlertCircle,
+            contentDescription = null,
+            tint = colors.accent,
+            modifier = Modifier.size(16.dp),
+          )
+          Text(
+            text = state.addTorrentError,
+            style = MiesTheme.typography.caption,
+            color = colors.textPrimary,
+            modifier = Modifier.weight(1f),
+          )
+        }
+      }
+
       val summaryText =
-        if (parsedLinks.isEmpty()) {
+        if (totalDetected == 0) {
           strings.linksSummaryEmpty
         } else {
-          "${parsedLinks.size} ${strings.detectedSuffix} · ${counts.first} HTTP · ${counts.second} Magnet · ${counts.third} Torrent"
+          "$totalDetected ${strings.detectedSuffix} · ${counts.first} HTTP · ${counts.second} Magnet · ${counts.third} Torrent"
         }
 
       Text(
         text = summaryText,
         style = MiesTheme.typography.caption,
-        color = if (parsedLinks.isEmpty()) colors.textTertiary else colors.accent,
+        color = if (totalDetected == 0) colors.textTertiary else colors.accent,
       )
+
+      if (state.stagedTorrents.isNotEmpty()) {
+        HorizontalDivider(thickness = MiesDimens.borderWidth, color = colors.border)
+        Text(
+          text = strings.queuedTorrentsHeader,
+          style = MiesTheme.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+          color = colors.textSecondary,
+        )
+        state.stagedTorrents.forEach { preview ->
+          StagedTorrentPreviewCard(
+            preview = preview,
+            onRemove = { onRemoveStagedTorrent(preview.key) },
+            onRetryFetch = { onRetryStagedTorrent(preview.key) },
+            onToggleFile = { fid -> onToggleStagedTorrentFile(preview.key, fid) },
+            onToggleFolder = { folderPath -> onToggleStagedTorrentFolder(preview.key, folderPath) },
+            onSelectAll = { onSelectAllStagedTorrentFiles(preview.key) },
+            onSelectNone = { onSelectNoStagedTorrentFiles(preview.key) },
+            onInvert = { onInvertStagedTorrentFiles(preview.key) },
+          )
+        }
+      }
 
       HorizontalDivider(thickness = MiesDimens.borderWidth, color = colors.border)
 
@@ -336,6 +431,138 @@ private fun AddDownloadDialog(
           testTagPrefix = "add_dialog_segments",
         )
       }
+    }
+  }
+}
+
+@Composable
+private fun StagedTorrentPreviewCard(
+  preview: StagedTorrentPreviewUi,
+  onRemove: () -> Unit,
+  onRetryFetch: () -> Unit,
+  onToggleFile: (String) -> Unit,
+  onToggleFolder: (String) -> Unit,
+  onSelectAll: () -> Unit,
+  onSelectNone: () -> Unit,
+  onInvert: () -> Unit,
+) {
+  val colors = MiesTheme.colors
+  val strings = MiesTheme.strings
+  val shape = RoundedCornerShape(MiesDimens.radiusCard)
+  val treeRows = remember(preview.files) { buildTorrentTreeRows(preview.files) }
+
+  Column(
+    modifier =
+      Modifier.fillMaxWidth()
+        .clip(shape)
+        .background(colors.surface)
+        .border(MiesDimens.borderWidth, colors.border, shape)
+        .padding(MiesDimens.space2),
+    verticalArrangement = Arrangement.spacedBy(6.dp),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Icon(
+        imageVector = if (preview.isMagnet) MiesIcons.Magnet else MiesIcons.Layers,
+        contentDescription = null,
+        tint = colors.accent,
+        modifier = Modifier.size(16.dp),
+      )
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = preview.title,
+          style = MiesTheme.typography.secondary.copy(fontWeight = FontWeight.SemiBold),
+          color = colors.textPrimary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        val trackerPreview =
+          if (preview.trackers.isEmpty()) "${strings.trackersLabel}: ${strings.noneLabel}"
+          else {
+            val hosts =
+              preview.trackers.take(2).joinToString(", ") { url ->
+                url.substringAfter("://").substringBefore('/').ifBlank { url }
+              }
+            val extra = if (preview.trackers.size > 2) " +${preview.trackers.size - 2}" else ""
+            "${strings.trackersLabel} (${preview.trackers.size}): $hosts$extra"
+          }
+        Text(
+          text = trackerPreview,
+          style = MiesTheme.typography.caption,
+          color = colors.textTertiary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      if (preview.totalBytes > 0L) {
+        Text(
+          text = formatTransferBytes(preview.totalBytes),
+          style = MiesTheme.typography.caption.copy(fontWeight = FontWeight.Medium),
+          color = colors.textSecondary,
+        )
+      }
+      MiesIconButton(
+        icon = MiesIcons.Close,
+        contentDescription = strings.remove,
+        onClick = onRemove,
+        iconSize = 15.dp,
+        touchSize = 30.dp,
+        testTag = "staged_remove_${preview.key}",
+      )
+    }
+
+    if (preview.isFetchingMetadata) {
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        CircularProgressIndicator(
+          modifier = Modifier.size(14.dp),
+          strokeWidth = 1.8.dp,
+          color = colors.accent,
+        )
+        Text(
+          text = strings.fetchingMetadata,
+          style = MiesTheme.typography.caption,
+          color = colors.textSecondary,
+          modifier = Modifier.weight(1f),
+        )
+      }
+    } else if (preview.metadataError != null && preview.files.isEmpty()) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text(
+          text = preview.metadataError,
+          style = MiesTheme.typography.caption,
+          color = colors.textSecondary,
+          modifier = Modifier.weight(1f).padding(end = 8.dp),
+        )
+        TreeBatchButton(
+          label = strings.retry,
+          onClick = onRetryFetch,
+          testTag = "staged_retry_${preview.key}",
+        )
+      }
+    }
+
+    if (treeRows.isNotEmpty()) {
+      TorrentFileTreeSection(
+        files = preview.files,
+        treeRows = treeRows,
+        onToggleFile = onToggleFile,
+        onToggleFolder = onToggleFolder,
+        onSelectAll = onSelectAll,
+        onSelectNone = onSelectNone,
+        onInvert = onInvert,
+        testTagPrefix = "staged_${preview.key}",
+      )
     }
   }
 }
@@ -399,11 +626,173 @@ private fun buildTorrentTreeRows(files: List<TorrentFileUi>): List<TorrentTreeRo
 }
 
 @Composable
+private fun TorrentFileTreeSection(
+  files: List<TorrentFileUi>,
+  treeRows: List<TorrentTreeRow>,
+  onToggleFile: (String) -> Unit,
+  onToggleFolder: (String) -> Unit,
+  onSelectAll: () -> Unit,
+  onSelectNone: () -> Unit,
+  onInvert: () -> Unit,
+  testTagPrefix: String,
+) {
+  val colors = MiesTheme.colors
+  val strings = MiesTheme.strings
+  val selectedCount = files.count { it.selected }
+  val selectedBytes = remember(files) { files.filter { it.selected }.sumOf { it.sizeBytes } }
+
+  Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+        Text(
+          text = "${strings.filesLabel} ($selectedCount/${files.size})",
+          style = MiesTheme.typography.caption.copy(fontWeight = FontWeight.Medium),
+          color = colors.textPrimary,
+          maxLines = 1,
+        )
+        if (selectedBytes > 0L || files.any { it.sizeBytes > 0L }) {
+          Text(
+            text = "${strings.selectedSizePrefix}: ${formatTransferBytes(selectedBytes)}",
+            style = MiesTheme.typography.caption,
+            color = colors.accent,
+            maxLines = 1,
+          )
+        }
+      }
+      Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        TreeBatchButton(
+          label = strings.selectAll,
+          onClick = onSelectAll,
+          testTag = "${testTagPrefix}_select_all",
+        )
+        TreeBatchButton(
+          label = strings.selectNone,
+          onClick = onSelectNone,
+          testTag = "${testTagPrefix}_select_none",
+        )
+        TreeBatchButton(
+          label = strings.invert,
+          onClick = onInvert,
+          testTag = "${testTagPrefix}_select_invert",
+        )
+      }
+    }
+
+    Column(
+      modifier =
+        Modifier.fillMaxWidth()
+          .heightIn(max = 156.dp)
+          .clip(RoundedCornerShape(MiesDimens.radiusButton))
+          .background(colors.background)
+          .border(
+            MiesDimens.borderWidth,
+            colors.border,
+            RoundedCornerShape(MiesDimens.radiusButton),
+          )
+          .verticalScroll(rememberScrollState())
+          .padding(vertical = 4.dp, horizontal = 6.dp),
+      verticalArrangement = Arrangement.spacedBy(1.dp),
+    ) {
+      treeRows.forEach { row ->
+        when (row) {
+          is TorrentTreeRow.Folder -> {
+            Row(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .padding(start = (row.depth * 18).dp)
+                  .clip(RoundedCornerShape(MiesDimens.radiusSmall))
+                  .clickable(role = Role.Checkbox) { onToggleFolder(row.fullPath) }
+                  .padding(vertical = 3.dp, horizontal = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              MiesCheckbox(
+                checked = row.allSelected,
+                indeterminate = !row.allSelected && row.anySelected,
+                onCheckedChange = { onToggleFolder(row.fullPath) },
+                contentDescription = row.name,
+              )
+              Spacer(Modifier.width(7.dp))
+              Icon(
+                imageVector = MiesIcons.Folder,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(14.dp),
+              )
+              Spacer(Modifier.width(5.dp))
+              Text(
+                text = row.name,
+                style = MiesTheme.typography.caption.copy(fontWeight = FontWeight.Medium),
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+              Text(
+                text = "${row.fileCount}",
+                style = MiesTheme.typography.caption,
+                color = colors.textTertiary,
+              )
+            }
+          }
+
+          is TorrentTreeRow.File -> {
+            Row(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .padding(start = (row.depth * 18).dp)
+                  .clip(RoundedCornerShape(MiesDimens.radiusSmall))
+                  .clickable(role = Role.Checkbox) { onToggleFile(row.file.id) }
+                  .padding(vertical = 3.dp, horizontal = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              MiesCheckbox(
+                checked = row.file.selected,
+                onCheckedChange = { onToggleFile(row.file.id) },
+                contentDescription = row.name,
+              )
+              Spacer(Modifier.width(7.dp))
+              Icon(
+                imageVector = MiesIcons.FileText,
+                contentDescription = null,
+                tint = colors.iconSecondary,
+                modifier = Modifier.size(13.dp),
+              )
+              Spacer(Modifier.width(5.dp))
+              Text(
+                text = row.name,
+                style = MiesTheme.typography.caption,
+                color = if (row.file.selected) colors.textPrimary else colors.textTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+              Spacer(Modifier.width(6.dp))
+              Text(
+                text = row.file.sizeLabel,
+                style = MiesTheme.typography.caption,
+                color = colors.textTertiary,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
 private fun ItemDetailsDialog(
   item: DownloadItemUi,
+  isFetchingMetadata: Boolean,
+  metadataError: String?,
   showLabels: Boolean,
   showIcons: Boolean,
   onDismiss: () -> Unit,
+  onPrefetchMetadata: (Boolean) -> Unit,
   onToggleStatus: () -> Unit,
   onPauseItem: () -> Unit,
   onStopItem: () -> Unit,
@@ -427,6 +816,12 @@ private fun ItemDetailsDialog(
     item.sourceType == DownloadSourceType.TORRENT || item.sourceType == DownloadSourceType.MAGNET
   val percent = (item.progress * 100f).roundToInt()
   val treeRows = remember(item.torrentFiles) { buildTorrentTreeRows(item.torrentFiles) }
+
+  LaunchedEffect(item.id, isTorrentOrMagnet, item.torrentFiles.isEmpty()) {
+    if (isTorrentOrMagnet && item.torrentFiles.isEmpty()) {
+      onPrefetchMetadata(false)
+    }
+  }
 
   val progressColor =
     when {
@@ -577,6 +972,77 @@ private fun ItemDetailsDialog(
 
       HorizontalDivider(thickness = MiesDimens.borderWidth, color = colors.border)
 
+      if (isTorrentOrMagnet) {
+        if (treeRows.isNotEmpty()) {
+          TorrentFileTreeSection(
+            files = item.torrentFiles,
+            treeRows = treeRows,
+            onToggleFile = onToggleTorrentFile,
+            onToggleFolder = onToggleTorrentFolder,
+            onSelectAll = onSelectAllTorrentFiles,
+            onSelectNone = onSelectNoTorrentFiles,
+            onInvert = onInvertTorrentFiles,
+            testTagPrefix = "torrent",
+          )
+        } else if (isFetchingMetadata || (item.status == DownloadStatus.DOWNLOADING && metadataError == null)) {
+          Row(
+            modifier =
+              Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(MiesDimens.radiusButton))
+                .background(colors.surface)
+                .border(
+                  MiesDimens.borderWidth,
+                  colors.border,
+                  RoundedCornerShape(MiesDimens.radiusButton),
+                )
+                .padding(MiesDimens.space2),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            CircularProgressIndicator(
+              modifier = Modifier.size(15.dp),
+              strokeWidth = 2.dp,
+              color = colors.accent,
+            )
+            Text(
+              text = strings.fetchingMetadata,
+              style = MiesTheme.typography.caption,
+              color = colors.textSecondary,
+              modifier = Modifier.weight(1f),
+            )
+          }
+        } else {
+          Row(
+            modifier =
+              Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(MiesDimens.radiusButton))
+                .background(colors.surface)
+                .border(
+                  MiesDimens.borderWidth,
+                  colors.border,
+                  RoundedCornerShape(MiesDimens.radiusButton),
+                )
+                .padding(MiesDimens.space2),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Text(
+              text = metadataError ?: strings.metadataUnavailable,
+              style = MiesTheme.typography.caption,
+              color = colors.textSecondary,
+              modifier = Modifier.weight(1f).padding(end = 8.dp),
+            )
+            TreeBatchButton(
+              label = strings.retry,
+              onClick = { onPrefetchMetadata(true) },
+              testTag = "details_retry_metadata_btn",
+            )
+          }
+        }
+
+        HorizontalDivider(thickness = MiesDimens.borderWidth, color = colors.border)
+      }
+
       Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         DetailInfoRow(strings.hostLabel, item.sourceHost)
         DetailInfoRow(strings.savePathLabel, item.savePath)
@@ -590,6 +1056,33 @@ private fun ItemDetailsDialog(
             if (item.trackers.isEmpty()) strings.noneLabel
             else "${item.trackers.size} (${item.trackers.first()})",
           )
+          if (item.trackers.size > 1) {
+            Column(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .heightIn(max = 76.dp)
+                  .clip(RoundedCornerShape(MiesDimens.radiusButton))
+                  .background(colors.surface)
+                  .border(
+                    MiesDimens.borderWidth,
+                    colors.border,
+                    RoundedCornerShape(MiesDimens.radiusButton),
+                  )
+                  .verticalScroll(rememberScrollState())
+                  .padding(horizontal = 8.dp, vertical = 5.dp),
+              verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+              item.trackers.forEach { trackerUrl ->
+                Text(
+                  text = trackerUrl,
+                  style = MiesTheme.typography.caption,
+                  color = colors.textTertiary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+          }
         }
       }
 
@@ -613,140 +1106,6 @@ private fun ItemDetailsDialog(
           onValueChange = onUpdateSegments,
           testTagPrefix = "details_segments",
         )
-      }
-
-      if (isTorrentOrMagnet && treeRows.isNotEmpty()) {
-        HorizontalDivider(thickness = MiesDimens.borderWidth, color = colors.border)
-
-        val selectedCount = item.torrentFiles.count { it.selected }
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = "${strings.filesLabel} ($selectedCount/${item.torrentFiles.size})",
-            style = MiesTheme.typography.caption.copy(fontWeight = FontWeight.Medium),
-            color = colors.textPrimary,
-          )
-          Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            TreeBatchButton(
-              label = strings.selectAll,
-              onClick = onSelectAllTorrentFiles,
-              testTag = "torrent_select_all",
-            )
-            TreeBatchButton(
-              label = strings.selectNone,
-              onClick = onSelectNoTorrentFiles,
-              testTag = "torrent_select_none",
-            )
-            TreeBatchButton(
-              label = strings.invert,
-              onClick = onInvertTorrentFiles,
-              testTag = "torrent_select_invert",
-            )
-          }
-        }
-
-        Column(
-          modifier =
-            Modifier.fillMaxWidth()
-              .heightIn(max = 148.dp)
-              .clip(RoundedCornerShape(MiesDimens.radiusButton))
-              .background(colors.surface)
-              .border(
-                MiesDimens.borderWidth,
-                colors.border,
-                RoundedCornerShape(MiesDimens.radiusButton),
-              )
-              .verticalScroll(rememberScrollState())
-              .padding(vertical = 4.dp, horizontal = 6.dp),
-          verticalArrangement = Arrangement.spacedBy(1.dp),
-        ) {
-          treeRows.forEach { row ->
-            when (row) {
-              is TorrentTreeRow.Folder -> {
-                Row(
-                  modifier =
-                    Modifier.fillMaxWidth()
-                      .padding(start = (row.depth * 18).dp)
-                      .clip(RoundedCornerShape(MiesDimens.radiusSmall))
-                      .clickable(role = Role.Checkbox) { onToggleTorrentFolder(row.fullPath) }
-                      .padding(vertical = 3.dp, horizontal = 4.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  MiesCheckbox(
-                    checked = row.allSelected,
-                    indeterminate = !row.allSelected && row.anySelected,
-                    onCheckedChange = { onToggleTorrentFolder(row.fullPath) },
-                    contentDescription = row.name,
-                  )
-                  Spacer(Modifier.width(7.dp))
-                  Icon(
-                    imageVector = MiesIcons.Folder,
-                    contentDescription = null,
-                    tint = colors.accent,
-                    modifier = Modifier.size(14.dp),
-                  )
-                  Spacer(Modifier.width(5.dp))
-                  Text(
-                    text = row.name,
-                    style = MiesTheme.typography.caption.copy(fontWeight = FontWeight.Medium),
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                  )
-                  Text(
-                    text = "${row.fileCount}",
-                    style = MiesTheme.typography.caption,
-                    color = colors.textTertiary,
-                  )
-                }
-              }
-
-              is TorrentTreeRow.File -> {
-                Row(
-                  modifier =
-                    Modifier.fillMaxWidth()
-                      .padding(start = (row.depth * 18).dp)
-                      .clip(RoundedCornerShape(MiesDimens.radiusSmall))
-                      .clickable(role = Role.Checkbox) { onToggleTorrentFile(row.file.id) }
-                      .padding(vertical = 3.dp, horizontal = 4.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  MiesCheckbox(
-                    checked = row.file.selected,
-                    onCheckedChange = { onToggleTorrentFile(row.file.id) },
-                    contentDescription = row.name,
-                  )
-                  Spacer(Modifier.width(7.dp))
-                  Icon(
-                    imageVector = MiesIcons.FileText,
-                    contentDescription = null,
-                    tint = colors.iconSecondary,
-                    modifier = Modifier.size(13.dp),
-                  )
-                  Spacer(Modifier.width(5.dp))
-                  Text(
-                    text = row.name,
-                    style = MiesTheme.typography.caption,
-                    color = if (row.file.selected) colors.textPrimary else colors.textTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                  )
-                  Spacer(Modifier.width(6.dp))
-                  Text(
-                    text = row.file.sizeLabel,
-                    style = MiesTheme.typography.caption,
-                    color = colors.textTertiary,
-                  )
-                }
-              }
-            }
-          }
-        }
       }
 
       HorizontalDivider(thickness = MiesDimens.borderWidth, color = colors.border)
