@@ -26,10 +26,12 @@ import javax.net.ssl.TrustManager
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import okhttp3.Call
+import okhttp3.ConnectionPool
 import okhttp3.ConnectionSpec
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.Credentials
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -164,8 +166,15 @@ class HttpSecurityHelper {
       .build()
   }
 
-  fun createBaseClient(): OkHttpClient =
-    OkHttpClient.Builder()
+  fun createBaseClient(): OkHttpClient {
+    val dispatcher =
+      Dispatcher().apply {
+        maxRequests = 256
+        maxRequestsPerHost = 128
+      }
+    return OkHttpClient.Builder()
+      .dispatcher(dispatcher)
+      .connectionPool(ConnectionPool(64, 2, TimeUnit.MINUTES))
       .connectTimeout(20, TimeUnit.SECONDS)
       .readTimeout(30, TimeUnit.SECONDS)
       .followRedirects(false)
@@ -180,6 +189,7 @@ class HttpSecurityHelper {
         )
       )
       .build()
+  }
 
   fun clientForTask(baseClient: OkHttpClient, overrides: HttpTaskOverrides): OkHttpClient {
     val trustManager = TaskAwareTrustManager(overrides)

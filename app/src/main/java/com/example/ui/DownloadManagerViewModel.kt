@@ -1115,7 +1115,7 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
             sourceHost = if (staged.isMagnet) "Magnet / DHT Swarm" else "Local .torrent file",
             sourceUrl = staged.sourceUri,
             sourceType = sourceType,
-            status = if (startImmediately) DownloadStatus.DOWNLOADING else DownloadStatus.QUEUED,
+            status = DownloadStatus.QUEUED,
             savePath = defaultFolder,
             saveTreeUri = defaultTreeUri,
             downloadedBytes = 0L,
@@ -1124,7 +1124,7 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
             trackersJson = StringListJson.encode(staged.trackers),
             infoHash = staged.infoHash,
             torrentFilePath = copiedTorrentPath,
-            statusNote = if (startImmediately) "Connecting..." else null,
+            statusNote = null,
             createdAtMs = System.currentTimeMillis() + offset,
           )
         )
@@ -1150,14 +1150,14 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
             sourceHost = host,
             sourceUrl = raw,
             sourceType = sourceType,
-            status = if (startImmediately) DownloadStatus.DOWNLOADING else DownloadStatus.QUEUED,
+            status = DownloadStatus.QUEUED,
             savePath = defaultFolder,
             saveTreeUri = defaultTreeUri,
             downloadedBytes = 0L,
             totalBytes = 0L,
             segments = defaultSegments,
             trackersJson = "[]",
-            statusNote = if (startImmediately) "Connecting..." else null,
+            statusNote = null,
             createdAtMs = System.currentTimeMillis() + offset,
           )
         )

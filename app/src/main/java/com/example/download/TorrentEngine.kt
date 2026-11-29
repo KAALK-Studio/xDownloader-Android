@@ -175,6 +175,10 @@ class TorrentEngine(
             setInteger(settings_pack.int_types.torrent_connect_boost.swigValue(), 30)
             setInteger(settings_pack.int_types.tracker_completion_timeout.swigValue(), 20)
             setInteger(settings_pack.int_types.tracker_receive_timeout.swigValue(), 15)
+            // Prevent libtorrent's built-in queue limits (default 3/5) from capping user-configured slots.
+            setInteger(settings_pack.int_types.active_downloads.swigValue(), 64)
+            setInteger(settings_pack.int_types.active_seeds.swigValue(), 64)
+            setInteger(settings_pack.int_types.active_limit.swigValue(), 128)
             allowMultipleConnectionsPerPid(true)
             setDhtBootstrapNodes(
               "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881,dht.aelitis.com:6881,dht.libtorrent.org:25401",
@@ -214,6 +218,20 @@ class TorrentEngine(
     runCatching {
       sessionManager.downloadRateLimit(dl)
       sessionManager.uploadRateLimit(ul)
+    }
+  }
+
+  fun applyConcurrencySettings(maxConcurrent: Int) {
+    if (!sessionStarted) return
+    val cap = maxOf(maxConcurrent.coerceIn(1, 32) + 16, 48)
+    runCatching {
+      val pack =
+        SettingsPack().apply {
+          setInteger(settings_pack.int_types.active_downloads.swigValue(), cap)
+          setInteger(settings_pack.int_types.active_seeds.swigValue(), cap)
+          setInteger(settings_pack.int_types.active_limit.swigValue(), cap * 2)
+        }
+      sessionManager.applySettings(pack)
     }
   }
 

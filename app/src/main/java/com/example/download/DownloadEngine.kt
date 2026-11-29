@@ -35,6 +35,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class LiveTransferMetrics(
   val downloadedBytes: Long = 0L,
@@ -73,6 +75,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
   private val httpRateLimiter = TokenBucketRateLimiter()
   private val liveMetricsMap = ConcurrentHashMap<String, LiveTransferMetrics>()
   private val httpOverrides = ConcurrentHashMap<String, HttpTaskOverrides>()
+  private val reconcileMutex = Mutex()
 
   private val _pendingHttpPrompts = MutableStateFlow<List<PendingHttpPrompt>>(emptyList())
   val pendingHttpPrompts: StateFlow<List<PendingHttpPrompt>> = _pendingHttpPrompts.asStateFlow()
@@ -312,7 +315,13 @@ class DownloadEngine private constructor(private val appContext: Context) {
             )
 
           if (tickCount % 4 == 0) {
-            reconcileQueueNow()
+            if (reconcileMutex.tryLock()) {
+              try {
+                reconcileQueueLocked()
+              } finally {
+                reconcileMutex.unlock()
+              }
+            }
           }
           tickCount++
         } catch (ce: CancellationException) {
@@ -370,6 +379,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
   }
 
   private fun applySettingsToLimiters(settings: AppSettingsEntity) {
+    torrentEngine.applyConcurrencySettings(settings.maxConcurrent)
     if (!settings.speedLimiterEnabled) {
       httpRateLimiter.setLimitBytesPerSec(0L)
       torrentEngine.applyRateLimits(0L, 0L)
@@ -514,25 +524,34 @@ class DownloadEngine private constructor(private val appContext: Context) {
         }
       }
     repository.upsertTasks(prepared)
-    if (startImmediately) {
-      prepared.forEach { task ->
-        startTask(task.id, forceStart = false)
+    reconcileMutex.withLock {
+      if (startImmediately) {
+        prepared.forEach { task ->
+          startTaskLocked(task.id, forceStart = false)
+        }
       }
+      reconcileQueueLocked()
     }
-    reconcileQueueNow()
   }
 
   suspend fun startTask(taskId: String, forceStart: Boolean) {
+    reconcileMutex.withLock {
+      startTaskLocked(taskId, forceStart)
+      reconcileQueueLocked()
+    }
+  }
+
+  private suspend fun startTaskLocked(taskId: String, forceStart: Boolean) {
     val task = repository.getTask(taskId) ?: return
     if (task.status == DownloadStatus.COMPLETED && task.sourceType != DownloadSourceType.HTTP) {
       repository.upsertTask(task.copy(isSeeding = true, forceStarted = forceStart, statusNote = null))
       torrentEngine.startOrResume(task, startPaused = false)
-      reconcileQueueNow()
       return
     }
     if (task.status == DownloadStatus.COMPLETED) return
 
     val settings = repository.getSettings()
+    val maxSlots = settings.maxConcurrent.coerceIn(1, 32)
     val blockedByMetered = !forceStart && settings.pauseOnMetered && isMeteredNetwork()
     val blockedByScheduler = !forceStart && settings.schedulerEnabled && !isInsideScheduleWindow(settings)
 
@@ -544,7 +563,21 @@ class DownloadEngine private constructor(private val appContext: Context) {
           statusNote = if (blockedByMetered) "Waiting for unmetered network" else "Waiting for scheduler",
         )
       )
-      reconcileQueueNow()
+      return
+    }
+
+    val activeOtherCount =
+      repository.getAllTasks().count { it.task.id != taskId && it.task.status == DownloadStatus.DOWNLOADING }
+
+    if (!forceStart && activeOtherCount >= maxSlots) {
+      repository.upsertTask(
+        task.copy(
+          status = DownloadStatus.QUEUED,
+          forceStarted = false,
+          isSeeding = false,
+          statusNote = null,
+        )
+      )
       return
     }
 
@@ -557,91 +590,96 @@ class DownloadEngine private constructor(private val appContext: Context) {
       )
     )
     launchActiveTask(task.copy(status = DownloadStatus.DOWNLOADING, forceStarted = forceStart))
-    reconcileQueueNow()
   }
 
   suspend fun pauseTask(taskId: String) {
-    val task = repository.getTask(taskId) ?: return
-    liveMetricsMap.remove(taskId)
-    removePendingPrompt(taskId)
-    if (task.sourceType == DownloadSourceType.HTTP) {
-      httpRunner.cancel(taskId)
-    } else {
-      torrentEngine.pause(taskId)
-    }
-    if (task.status == DownloadStatus.DOWNLOADING || task.status == DownloadStatus.QUEUED) {
-      repository.upsertTask(
-        task.copy(
-          status = DownloadStatus.PAUSED,
-          forceStarted = false,
-          isSeeding = false,
-        )
-      )
-    }
-    reconcileQueueNow()
-  }
-
-  suspend fun stopTask(taskId: String) {
-    val task = repository.getTask(taskId) ?: return
-    liveMetricsMap.remove(taskId)
-    removePendingPrompt(taskId)
-    if (task.sourceType == DownloadSourceType.HTTP) {
-      httpRunner.cancel(taskId)
-    } else {
-      torrentEngine.stop(taskId)
-    }
-    if (task.status == DownloadStatus.COMPLETED && task.sourceType != DownloadSourceType.HTTP) {
-      repository.upsertTask(task.copy(isSeeding = false, forceStarted = false, statusNote = null))
-    } else if (task.status != DownloadStatus.COMPLETED) {
-      repository.upsertTask(
-        task.copy(
-          status = DownloadStatus.STOPPED,
-          forceStarted = false,
-          isSeeding = false,
-          statusNote = null,
-        )
-      )
-    }
-    reconcileQueueNow()
-  }
-
-  suspend fun startAllEligible() {
-    val tasks = repository.getAllTasks().map { it.task }
-    val settings = repository.getSettings()
-    val blockedByMetered = settings.pauseOnMetered && isMeteredNetwork()
-    val blockedByScheduler = settings.schedulerEnabled && !isInsideScheduleWindow(settings)
-
-    var running = tasks.count { it.status == DownloadStatus.DOWNLOADING }
-    for (task in tasks) {
-      val eligible =
-        task.status == DownloadStatus.PAUSED ||
-          task.status == DownloadStatus.STOPPED ||
-          task.status == DownloadStatus.QUEUED ||
-          task.status == DownloadStatus.FAILED
-      if (!eligible) continue
-
-      if (!blockedByMetered && !blockedByScheduler && running < settings.maxConcurrent) {
-        running++
-        repository.upsertTask(
-          task.copy(status = DownloadStatus.DOWNLOADING, forceStarted = false, statusNote = null)
-        )
-        launchActiveTask(task.copy(status = DownloadStatus.DOWNLOADING))
+    reconcileMutex.withLock {
+      val task = repository.getTask(taskId) ?: return@withLock
+      liveMetricsMap.remove(taskId)
+      removePendingPrompt(taskId)
+      if (task.sourceType == DownloadSourceType.HTTP) {
+        httpRunner.cancel(taskId)
       } else {
+        torrentEngine.pause(taskId)
+      }
+      if (task.status == DownloadStatus.DOWNLOADING || task.status == DownloadStatus.QUEUED) {
         repository.upsertTask(
           task.copy(
-            status = DownloadStatus.QUEUED,
+            status = DownloadStatus.PAUSED,
             forceStarted = false,
-            statusNote =
-              when {
-                blockedByMetered -> "Waiting for unmetered network"
-                blockedByScheduler -> "Waiting for scheduler"
-                else -> null
-              },
+            isSeeding = false,
           )
         )
       }
+      reconcileQueueLocked()
     }
-    reconcileQueueNow()
+  }
+
+  suspend fun stopTask(taskId: String) {
+    reconcileMutex.withLock {
+      val task = repository.getTask(taskId) ?: return@withLock
+      liveMetricsMap.remove(taskId)
+      removePendingPrompt(taskId)
+      if (task.sourceType == DownloadSourceType.HTTP) {
+        httpRunner.cancel(taskId)
+      } else {
+        torrentEngine.stop(taskId)
+      }
+      if (task.status == DownloadStatus.COMPLETED && task.sourceType != DownloadSourceType.HTTP) {
+        repository.upsertTask(task.copy(isSeeding = false, forceStarted = false, statusNote = null))
+      } else if (task.status != DownloadStatus.COMPLETED) {
+        repository.upsertTask(
+          task.copy(
+            status = DownloadStatus.STOPPED,
+            forceStarted = false,
+            isSeeding = false,
+            statusNote = null,
+          )
+        )
+      }
+      reconcileQueueLocked()
+    }
+  }
+
+  suspend fun startAllEligible() {
+    reconcileMutex.withLock {
+      val tasks = repository.getAllTasks().map { it.task }
+      val settings = repository.getSettings()
+      val maxSlots = settings.maxConcurrent.coerceIn(1, 32)
+      val blockedByMetered = settings.pauseOnMetered && isMeteredNetwork()
+      val blockedByScheduler = settings.schedulerEnabled && !isInsideScheduleWindow(settings)
+
+      var running = tasks.count { it.status == DownloadStatus.DOWNLOADING }
+      for (task in tasks) {
+        val eligible =
+          task.status == DownloadStatus.PAUSED ||
+            task.status == DownloadStatus.STOPPED ||
+            task.status == DownloadStatus.QUEUED ||
+            task.status == DownloadStatus.FAILED
+        if (!eligible) continue
+
+        if (!blockedByMetered && !blockedByScheduler && running < maxSlots) {
+          running++
+          val started = task.copy(status = DownloadStatus.DOWNLOADING, forceStarted = false, statusNote = null)
+          repository.upsertTask(started)
+          launchActiveTask(started)
+        } else {
+          repository.upsertTask(
+            task.copy(
+              status = DownloadStatus.QUEUED,
+              forceStarted = false,
+              statusNote =
+                when {
+                  blockedByMetered -> "Waiting for unmetered network"
+                  blockedByScheduler -> "Waiting for scheduler"
+                  else -> null
+                },
+            )
+          )
+        }
+      }
+      reconcileQueueLocked()
+    }
   }
 
   suspend fun stopAllActive() {
@@ -659,27 +697,31 @@ class DownloadEngine private constructor(private val appContext: Context) {
   }
 
   suspend fun redownload(taskIds: Set<String>) {
-    taskIds.forEach { id ->
-      val task = repository.getTask(id) ?: return@forEach
-      liveMetricsMap.remove(id)
-      if (task.sourceType == DownloadSourceType.HTTP) {
-        httpRunner.cancel(id)
-        repository.replaceSegments(id, emptyList())
-        DownloadStorageHelper.deleteStagingAndTorrentMetaOnly(appContext, id)
-      } else {
-        torrentEngine.remove(id, deleteFiles = true)
-        DownloadStorageHelper.taskStagingDir(appContext, id).deleteRecursively()
-      }
-      repository.upsertTask(
-        task.copy(
-          status = DownloadStatus.DOWNLOADING,
-          downloadedBytes = 0L,
-          isSeeding = false,
-          forceStarted = false,
-          statusNote = null,
+    reconcileMutex.withLock {
+      taskIds.forEach { id ->
+        val task = repository.getTask(id) ?: return@forEach
+        liveMetricsMap.remove(id)
+        removePendingPrompt(id)
+        if (task.sourceType == DownloadSourceType.HTTP) {
+          httpRunner.cancel(id)
+          repository.replaceSegments(id, emptyList())
+          DownloadStorageHelper.deleteStagingAndTorrentMetaOnly(appContext, id)
+        } else {
+          torrentEngine.remove(id, deleteFiles = true)
+          DownloadStorageHelper.taskStagingDir(appContext, id).deleteRecursively()
+        }
+        repository.upsertTask(
+          task.copy(
+            status = DownloadStatus.QUEUED,
+            downloadedBytes = 0L,
+            isSeeding = false,
+            forceStarted = false,
+            statusNote = null,
+          )
         )
-      )
-      startTask(id, forceStart = false)
+        startTaskLocked(id, forceStart = false)
+      }
+      reconcileQueueLocked()
     }
   }
 
@@ -780,7 +822,15 @@ class DownloadEngine private constructor(private val appContext: Context) {
   }
 
   private suspend fun reconcileQueueNow() {
+    reconcileMutex.withLock {
+      reconcileQueueLocked()
+    }
+  }
+
+  private suspend fun reconcileQueueLocked() {
     val settings = repository.getSettings()
+    val maxSlots = settings.maxConcurrent.coerceIn(1, 32)
+    torrentEngine.applyConcurrencySettings(maxSlots)
     val tasks = repository.getAllTasks().map { it.task }
     val isMetered = isMeteredNetwork()
     val outsideWindow = settings.schedulerEnabled && !isInsideScheduleWindow(settings)
@@ -804,7 +854,28 @@ class DownloadEngine private constructor(private val appContext: Context) {
       }
     }
 
-    val refreshed = repository.getAllTasks().map { it.task }
+    var refreshed = repository.getAllTasks().map { it.task }
+    val currentDownloading = refreshed.filter { it.status == DownloadStatus.DOWNLOADING }
+    if (currentDownloading.size > maxSlots) {
+      var excessCount = currentDownloading.size - maxSlots
+      val demoteCandidates = currentDownloading.filter { !it.forceStarted }.reversed()
+      for (excess in demoteCandidates) {
+        if (excessCount <= 0) break
+        if (excess.sourceType == DownloadSourceType.HTTP) httpRunner.cancel(excess.id)
+        else torrentEngine.pause(excess.id)
+        liveMetricsMap.remove(excess.id)
+        repository.upsertTask(
+          excess.copy(
+            status = DownloadStatus.QUEUED,
+            forceStarted = false,
+            statusNote = null,
+          )
+        )
+        excessCount--
+      }
+      refreshed = repository.getAllTasks().map { it.task }
+    }
+
     var activeNonForcedOrTotal = refreshed.count { it.status == DownloadStatus.DOWNLOADING }
 
     // Ensure tasks marked DOWNLOADING actually have an active worker running
@@ -821,7 +892,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
       refreshed
         .filter { it.status == DownloadStatus.QUEUED }
         .forEach { queued ->
-          if (activeNonForcedOrTotal < settings.maxConcurrent) {
+          if (activeNonForcedOrTotal < maxSlots) {
             activeNonForcedOrTotal++
             val promoted = queued.copy(status = DownloadStatus.DOWNLOADING, statusNote = null)
             repository.upsertTask(promoted)
