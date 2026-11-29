@@ -84,6 +84,52 @@ enum class ActiveDialog {
 }
 
 @Immutable
+sealed interface PendingHttpPrompt {
+  val taskId: String
+  val fileName: String
+  val sourceUrl: String
+  val wasForceStarted: Boolean
+
+  @Immutable
+  data class AuthRequired(
+    override val taskId: String,
+    override val fileName: String,
+    override val sourceUrl: String,
+    override val wasForceStarted: Boolean,
+    val host: String,
+    val realm: String?,
+    val isProxy: Boolean,
+    val wrongCredentials: Boolean,
+    val previousUsername: String = "",
+  ) : PendingHttpPrompt
+
+  @Immutable
+  data class UntrustedSsl(
+    override val taskId: String,
+    override val fileName: String,
+    override val sourceUrl: String,
+    override val wasForceStarted: Boolean,
+    val host: String,
+    val targetUrl: String,
+    val reason: String,
+    val certSha256: String?,
+    val certSubject: String?,
+    val certIssuer: String?,
+  ) : PendingHttpPrompt
+
+  @Immutable
+  data class InsecureRedirect(
+    override val taskId: String,
+    override val fileName: String,
+    override val sourceUrl: String,
+    override val wasForceStarted: Boolean,
+    val fromUrl: String,
+    val toUrl: String,
+    val targetHost: String,
+  ) : PendingHttpPrompt
+}
+
+@Immutable
 data class TorrentFileUi(
   val id: String,
   val relativePath: String,
@@ -199,6 +245,7 @@ data class DownloadManagerUiState(
   val deleteWithFilesTargetIds: Set<String> = emptySet(),
   val items: List<DownloadItemUi> = emptyList(),
   val activeDialog: ActiveDialog = ActiveDialog.NONE,
+  val activeHttpPrompt: PendingHttpPrompt? = null,
   val addLinksDraft: String = "",
   val addSegmentsDraft: Int = 8,
   val stagedTorrents: List<StagedTorrentPreviewUi> = emptyList(),

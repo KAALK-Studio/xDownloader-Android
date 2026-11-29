@@ -13,7 +13,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -49,7 +48,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -158,15 +156,21 @@ fun MiesApplicationMenu(
           .height(48.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      Image(
-        painter = painterResource(R.drawable.ic_launcher_foreground_img_1795419034660),
-        contentDescription = strings.menuBrandTitle,
-        contentScale = ContentScale.Crop,
+      Box(
         modifier =
           Modifier.size(26.dp)
             .clip(logoShape)
+            .background(colors.surfaceElevated)
             .border(MiesDimens.borderWidth, colors.border, logoShape),
-      )
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          painter = painterResource(R.drawable.ic_brand_logo),
+          contentDescription = strings.menuBrandTitle,
+          tint = colors.textPrimary,
+          modifier = Modifier.size(16.dp),
+        )
+      }
       Spacer(Modifier.width(MiesDimens.space2))
       Text(
         text = strings.menuBrandTitle,

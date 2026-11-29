@@ -949,4 +949,57 @@ object MiesIcons {
       lineTo(17f, 11f)
     }
   }
+
+  val EyeOff: ImageVector by lazy {
+    lucideIcon("EyeOff") {
+      moveTo(17.94f, 17.94f)
+      arcTo(10.07f, 10.07f, 0f, isMoreThanHalf = false, isPositiveArc = true, 12f, 19f)
+      curveTo(5f, 19f, 2f, 12f, 2f, 12f)
+      arcTo(18.45f, 18.45f, 0f, isMoreThanHalf = false, isPositiveArc = true, 6.06f, 6.94f)
+      moveTo(9.9f, 4.24f)
+      arcTo(9.12f, 9.12f, 0f, isMoreThanHalf = false, isPositiveArc = true, 12f, 4f)
+      curveTo(19f, 4f, 22f, 12f, 22f, 12f)
+      arcTo(18.5f, 18.5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 19.84f, 15.17f)
+      moveTo(14.12f, 14.12f)
+      arcTo(3f, 3f, 0f, isMoreThanHalf = true, isPositiveArc = true, 9.88f, 9.88f)
+      moveTo(2f, 2f)
+      lineTo(22f, 22f)
+    }
+  }
+
+  val Lock: ImageVector by lazy {
+    lucideIcon("Lock") {
+      moveTo(5f, 11f)
+      horizontalLineTo(19f)
+      arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 21f, 13f)
+      verticalLineTo(20f)
+      arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 19f, 22f)
+      horizontalLineTo(5f)
+      arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 3f, 20f)
+      verticalLineTo(13f)
+      arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 5f, 11f)
+      close()
+      moveTo(7f, 11f)
+      verticalLineTo(7f)
+      arcTo(5f, 5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 17f, 7f)
+      verticalLineTo(11f)
+    }
+  }
+
+  val AlertTriangle: ImageVector by lazy {
+    lucideIcon("AlertTriangle") {
+      moveTo(10.29f, 3.86f)
+      lineTo(1.82f, 18f)
+      arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 3.53f, 21f)
+      horizontalLineTo(20.47f)
+      arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 22.18f, 18f)
+      lineTo(13.71f, 3.86f)
+      arcTo(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, 10.29f, 3.86f)
+      close()
+      moveTo(12f, 9f)
+      verticalLineTo(13f)
+      moveTo(12f, 17f)
+      horizontalLineTo(12.01f)
+    }
+  }
 }

@@ -67,10 +67,9 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
         engine.repository.allTasksFlow,
         engine.repository.settingsFlow,
         engine.speedSnapshot,
-      ) { tasks, settingsOrNull, speedSnap ->
-        Triple(tasks, settingsOrNull ?: AppSettingsEntity(), speedSnap)
-      }.collect { (tasks, settings, speedSnap) ->
-        currentSettings = settings
+        engine.pendingHttpPrompts,
+      ) { tasks, settingsOrNull, speedSnap, prompts ->
+        val settings = settingsOrNull ?: AppSettingsEntity()
         val uiItems =
           tasks.map { entry ->
             engine.toUiModel(
@@ -80,6 +79,11 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
             )
           }
         val validIds = uiItems.map { it.id }.toSet()
+        val activePrompt = prompts.firstOrNull { it.taskId in validIds }
+        Triple(Triple(uiItems, settings, speedSnap), validIds, activePrompt)
+      }.collect { (core, validIds, activePrompt) ->
+        val (uiItems, settings, speedSnap) = core
+        currentSettings = settings
 
         _uiState.update { prev ->
           prev.copy(
@@ -118,6 +122,7 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
             items = uiItems,
             selectedIds = prev.selectedIds.intersect(validIds),
             inspectedItemId = prev.inspectedItemId?.takeIf { it in validIds },
+            activeHttpPrompt = activePrompt,
           )
         }
       }
@@ -725,6 +730,22 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
         addTorrentError = null,
       )
     }
+  }
+
+  fun submitHttpAuth(taskId: String, username: String, password: String) {
+    viewModelScope.launch(vmExceptionHandler) {
+      engine.submitHttpAuth(taskId, username, password)
+    }
+  }
+
+  fun approveHttpSecurityPrompt(taskId: String) {
+    viewModelScope.launch(vmExceptionHandler) {
+      engine.approveHttpSecurityPrompt(taskId)
+    }
+  }
+
+  fun dismissHttpPrompt(taskId: String) {
+    engine.dismissHttpPrompt(taskId)
   }
 
   fun updateAddLinksDraft(text: String) {

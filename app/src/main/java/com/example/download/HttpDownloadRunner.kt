@@ -6,12 +6,13 @@ import com.example.data.DownloadSegmentEntity
 import com.example.data.DownloadTaskEntity
 import com.example.ui.model.DownloadSourceType
 import com.example.ui.model.DownloadStatus
+import com.example.ui.model.PendingHttpPrompt
 import java.io.File
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.URLDecoder
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -33,38 +34,36 @@ import okhttp3.Request
 import okhttp3.Response
 
 /**
- * Real multi-segment HTTP/HTTPS downloader with:
- * - Server capability probing (HEAD -> Range: bytes=0-0 fallback, Content-Disposition filename)
+ * Multi-segment HTTP/HTTPS downloader with:
+ * - Automatic AIA intermediate certificate chain resolution + user-approved SSL pinning
+ * - HTTPS -> HTTP unsafe redirect detection with interactive confirmation
+ * - HTTP Basic & Digest authentication prompt support
+ * - Server capability probing (HEAD -> Range: bytes=0-0 -> plain GET fallback)
  * - Automatic .torrent URL detection & handoff
- * - Concurrent positional FileChannel writes
- * - Dynamic Work-Stealing: when any segment completes and closes its connection,
- *   the largest remaining active segment is split in half and a new connection spawns
- *   immediately for the tail so throughput never stalls near the end of a file.
+ * - Transient error retries, single-connection fallback on range throttling, & work-stealing
  */
 class HttpDownloadRunner(
   private val context: Context,
   private val repository: DownloadRepository,
   private val rateLimiter: TokenBucketRateLimiter,
+  private val overridesProvider: (taskId: String) -> HttpTaskOverrides,
   private val onTaskProgress: (taskId: String, downloadedBytes: Long, totalBytes: Long, speedBps: Long, note: String?) -> Unit,
   private val onTaskCompleted: suspend (taskId: String, totalBytes: Long, exportedUri: String?) -> Unit,
   private val onTaskFailed: suspend (taskId: String, errorMessage: String) -> Unit,
+  private val onPromptRequired: suspend (PendingHttpPrompt) -> Unit,
   private val onHandoffToTorrent: suspend (taskId: String, torrentBytes: ByteArray, fileName: String) -> Unit,
 ) {
   companion object {
     private const val MIN_STEAL_REMAINING_BYTES = 262_144L // 256 KB minimum tail to split
     private const val MIN_SEGMENT_SIZE_BYTES = 524_288L // 512 KB minimum for multi-segment
     private const val BUFFER_SIZE = 32_768
+    private const val MAX_TRANSIENT_RETRIES = 3
     private const val USER_AGENT =
       "Mozilla/5.0 (Android 14; Mobile; rv:128.0) Gecko/128.0 Firefox/128.0"
   }
 
-  private val httpClient: OkHttpClient =
-    OkHttpClient.Builder()
-      .connectTimeout(20, TimeUnit.SECONDS)
-      .readTimeout(30, TimeUnit.SECONDS)
-      .followRedirects(true)
-      .followSslRedirects(true)
-      .build()
+  private val securityHelper = HttpSecurityHelper()
+  private val httpClient: OkHttpClient = securityHelper.createBaseClient()
 
   private class MutableSegment(
     val index: Int,
@@ -93,6 +92,7 @@ class HttpDownloadRunner(
     val speedMeter: RollingSpeedMeter,
     val segments: MutableList<MutableSegment>,
     val segmentLock: Any,
+    @Volatile var probeCall: Call? = null,
   )
 
   private val runningTasks = mutableMapOf<String, RunningHttpJob>()
@@ -117,10 +117,66 @@ class HttpDownloadRunner(
           withContext(NonCancellable) {
             runCatching { persistSegmentsSnapshot(task.id, jobHolder) }
           }
+        } catch (auth: HttpAuthRequiredException) {
+          withContext(NonCancellable) {
+            runCatching { persistSegmentsSnapshot(task.id, jobHolder) }
+            runCatching {
+              onPromptRequired(
+                PendingHttpPrompt.AuthRequired(
+                  taskId = task.id,
+                  fileName = task.fileName,
+                  sourceUrl = task.sourceUrl,
+                  wasForceStarted = task.forceStarted,
+                  host = auth.host,
+                  realm = auth.realm,
+                  isProxy = auth.isProxy,
+                  wrongCredentials = auth.wrongCredentials,
+                  previousUsername = auth.previousUsername,
+                )
+              )
+            }
+          }
+        } catch (ssl: UntrustedSslException) {
+          withContext(NonCancellable) {
+            runCatching { persistSegmentsSnapshot(task.id, jobHolder) }
+            runCatching {
+              onPromptRequired(
+                PendingHttpPrompt.UntrustedSsl(
+                  taskId = task.id,
+                  fileName = task.fileName,
+                  sourceUrl = task.sourceUrl,
+                  wasForceStarted = task.forceStarted,
+                  host = ssl.host,
+                  targetUrl = ssl.url,
+                  reason = ssl.reason,
+                  certSha256 = ssl.certSha256,
+                  certSubject = ssl.certSubject,
+                  certIssuer = ssl.certIssuer,
+                )
+              )
+            }
+          }
+        } catch (redir: InsecureRedirectException) {
+          withContext(NonCancellable) {
+            runCatching { persistSegmentsSnapshot(task.id, jobHolder) }
+            runCatching {
+              onPromptRequired(
+                PendingHttpPrompt.InsecureRedirect(
+                  taskId = task.id,
+                  fileName = task.fileName,
+                  sourceUrl = task.sourceUrl,
+                  wasForceStarted = task.forceStarted,
+                  fromUrl = redir.fromUrl,
+                  toUrl = redir.toUrl,
+                  targetHost = redir.targetHost,
+                )
+              )
+            }
+          }
         } catch (t: Throwable) {
           withContext(NonCancellable) {
             runCatching { persistSegmentsSnapshot(task.id, jobHolder) }
-            runCatching { onTaskFailed(task.id, t.message ?: t::class.java.simpleName) }
+            runCatching { onTaskFailed(task.id, formatFailureMessage(t)) }
           }
         } finally {
           cancelAllCalls(jobHolder)
@@ -142,6 +198,8 @@ class HttpDownloadRunner(
   }
 
   private fun cancelAllCalls(holder: RunningHttpJob) {
+    runCatching { holder.probeCall?.cancel() }
+    holder.probeCall = null
     synchronized(holder.segmentLock) {
       holder.segments.forEach { seg ->
         runCatching { seg.activeCall?.cancel() }
@@ -153,8 +211,9 @@ class HttpDownloadRunner(
   private suspend fun runDownloadLoop(initialTask: DownloadTaskEntity, holder: RunningHttpJob) {
     var task = initialTask
     onTaskProgress(task.id, task.downloadedBytes, task.totalBytes, 0L, null)
+    val overrides = overridesProvider(task.id)
 
-    val probe = probeRemoteResource(task.sourceUrl)
+    val probe = probeRemoteResource(task.sourceUrl.replace(" ", "%20"), overrides, holder)
 
     // Detect if HTTP URL actually served a .torrent file
     if (probe.isTorrentPayload && probe.torrentBytes != null) {
@@ -165,7 +224,7 @@ class HttpDownloadRunner(
     val resolvedName = probe.fileName?.takeIf { it.isNotBlank() } ?: task.fileName
     val resolvedTotal = if (probe.totalBytes > 0L) probe.totalBytes else task.totalBytes
     val resolvedHost = probe.finalHost ?: task.sourceHost
-    val acceptRanges = probe.acceptRanges && resolvedTotal > 0L
+    var acceptRanges = probe.acceptRanges && resolvedTotal > 0L
 
     // Validate resume compatibility with ETag / Last-Modified / TotalBytes
     val existingSegments = repository.getSegments(task.id)
@@ -237,10 +296,11 @@ class HttpDownloadRunner(
 
     val nextSegmentIdx = AtomicInteger((mutableSegments.maxOfOrNull { it.index } ?: 0) + 1)
     val fatalError = AtomicBoolean(false)
-    val errorMessage = AtomicReference<String?>(null)
+    val fatalThrowable = AtomicReference<Throwable?>(null)
+    var forceSingleStreamFallback = false
 
     try {
-      fun launchSegment(seg: MutableSegment) {
+      fun launchSegment(seg: MutableSegment, allowRanges: Boolean, allowWorkSteal: Boolean) {
         if (!holder.scope.isActive || fatalError.get() || seg.completed.get()) return
         seg.job =
           holder.scope.launch {
@@ -248,22 +308,24 @@ class HttpDownloadRunner(
               executeSegmentTransfer(
                 taskUrl = probe.finalUrl,
                 seg = seg,
-                acceptRanges = acceptRanges,
+                acceptRanges = allowRanges,
                 channel = channel,
                 holder = holder,
+                overrides = overrides,
+                isMultiSegment = allowWorkSteal,
               )
-              if (seg.completed.get() && acceptRanges && !fatalError.get()) {
+              if (seg.completed.get() && allowRanges && allowWorkSteal && !fatalError.get()) {
                 tryStealRemainingTail(
                   holder = holder,
                   nextSegmentIdx = nextSegmentIdx,
-                  launchNew = ::launchSegment,
+                  launchNew = { stolen -> launchSegment(stolen, allowRanges = true, allowWorkSteal = true) },
                 )
               }
             } catch (ce: CancellationException) {
               throw ce
             } catch (t: Throwable) {
               if (!fatalError.getAndSet(true)) {
-                errorMessage.set(t.message ?: t::class.java.simpleName)
+                fatalThrowable.set(t)
               }
               cancelAllCalls(holder)
             }
@@ -271,7 +333,9 @@ class HttpDownloadRunner(
       }
 
       synchronized(holder.segmentLock) {
-        holder.segments.filter { !it.completed.get() }.forEach { launchSegment(it) }
+        holder.segments
+          .filter { !it.completed.get() }
+          .forEach { launchSegment(it, allowRanges = acceptRanges, allowWorkSteal = desiredSegments > 1) }
       }
 
       // Progress + persistence monitor loop until all segments complete or fail/cancel
@@ -291,9 +355,50 @@ class HttpDownloadRunner(
         delay(450L)
       }
 
+      val err = fatalThrowable.get()
+      if (fatalError.get() && err is MultiSegmentRejectedException && desiredSegments > 1) {
+        // Server throttled/rejected parallel Range connections: gracefully fall back to 1 clean stream
+        forceSingleStreamFallback = true
+        cancelAllCalls(holder)
+        fatalError.set(false)
+        fatalThrowable.set(null)
+        acceptRanges = false
+        val end = if (resolvedTotal > 0L) resolvedTotal - 1L else -1L
+        val singleSeg = MutableSegment(0, 0L, 0L, end)
+        synchronized(holder.segmentLock) {
+          holder.segments.clear()
+          holder.segments.add(singleSeg)
+        }
+        if (resolvedTotal > 0L) raf.setLength(resolvedTotal) else raf.setLength(0L)
+        launchSegment(singleSeg, allowRanges = false, allowWorkSteal = false)
+
+        while (holder.scope.isActive && !fatalError.get()) {
+          val allDone: Boolean
+          val sumDownloaded: Long
+          synchronized(holder.segmentLock) {
+            allDone = holder.segments.isNotEmpty() && holder.segments.all { it.completed.get() }
+            sumDownloaded = holder.segments.sumOf { it.downloaded.get() }
+          }
+          val effectiveTotal = if (resolvedTotal > 0L) resolvedTotal else sumDownloaded
+          val speed = holder.speedMeter.currentBytesPerSec()
+          onTaskProgress(task.id, sumDownloaded, effectiveTotal, speed, null)
+          persistProgressAndSegments(task.id, sumDownloaded, effectiveTotal, holder)
+          if (allDone) break
+          delay(450L)
+        }
+      }
+
       if (fatalError.get()) {
+        val finalErr = fatalThrowable.get()
+        if (
+          finalErr is HttpAuthRequiredException ||
+            finalErr is UntrustedSslException ||
+            finalErr is InsecureRedirectException
+        ) {
+          throw finalErr
+        }
         persistSegmentsSnapshot(task.id, holder)
-        onTaskFailed(task.id, errorMessage.get() ?: "Download interrupted")
+        onTaskFailed(task.id, formatFailureMessage(finalErr))
         return
       }
 
@@ -390,81 +495,154 @@ class HttpDownloadRunner(
     acceptRanges: Boolean,
     channel: FileChannel,
     holder: RunningHttpJob,
+    overrides: HttpTaskOverrides,
+    isMultiSegment: Boolean,
   ) {
-    val startOffset = seg.currentOffset()
-    val endBound = seg.endByte.get()
-    if (acceptRanges && endBound >= 0L && startOffset > endBound) {
-      seg.completed.set(true)
-      return
-    }
-
-    val reqBuilder = Request.Builder().url(taskUrl).header("User-Agent", USER_AGENT)
-    if (acceptRanges && endBound >= 0L) {
-      reqBuilder.header("Range", "bytes=$startOffset-$endBound")
-    }
-
-    val call = httpClient.newCall(reqBuilder.build())
-    seg.activeCall = call
-
-    try {
-      call.execute().use { response ->
-        if (!response.isSuccessful && response.code != 206) {
-          throw IllegalStateException("HTTP ${response.code} ${response.message}")
-        }
-        val body = response.body ?: throw IllegalStateException("Empty response body")
-        val stream = body.byteStream()
-        val buffer = ByteArray(BUFFER_SIZE)
-
-        while (holder.scope.isActive) {
-          val curEnd = seg.endByte.get()
-          val curOff = seg.currentOffset()
-          if (acceptRanges && curEnd >= 0L && curOff > curEnd) {
-            break
-          }
-
-          val maxAllowed =
-            if (acceptRanges && curEnd >= 0L) {
-              minOf(buffer.size.toLong(), curEnd - curOff + 1L).toInt()
-            } else {
-              buffer.size
-            }
-          if (maxAllowed <= 0) break
-
-          val read = stream.read(buffer, 0, maxAllowed)
-          if (read <= 0) break
-
-          // Re-check endByte atomically in case a stealing thread just lowered it while socket blocked
-          val latestEnd = seg.endByte.get()
-          val writeOff = seg.currentOffset()
-          val toWrite =
-            if (acceptRanges && latestEnd >= 0L) {
-              minOf(read.toLong(), (latestEnd - writeOff + 1L).coerceAtLeast(0L)).toInt()
-            } else {
-              read
-            }
-          if (toWrite <= 0) break
-
-          rateLimiter.acquire(toWrite)
-
-          val byteBuf = ByteBuffer.wrap(buffer, 0, toWrite)
-          var pos = writeOff
-          while (byteBuf.hasRemaining()) {
-            pos += channel.write(byteBuf, pos)
-          }
-          seg.downloaded.addAndGet(toWrite.toLong())
-          holder.speedMeter.record(toWrite.toLong())
-
-          if (acceptRanges && latestEnd >= 0L && seg.currentOffset() > latestEnd) {
-            break
-          }
-        }
+    var attempt = 0
+    while (holder.scope.isActive) {
+      val startOffset = seg.currentOffset()
+      val endBound = seg.endByte.get()
+      if (acceptRanges && endBound >= 0L && startOffset > endBound) {
+        seg.completed.set(true)
+        return
       }
-      seg.completed.set(true)
-    } finally {
-      seg.activeCall = null
-      runCatching { call.cancel() }
+
+      val reqBuilder =
+        Request.Builder()
+          .url(taskUrl)
+          .header("User-Agent", USER_AGENT)
+          .header("Accept", "*/*")
+      if (acceptRanges && endBound >= 0L) {
+        reqBuilder.header("Range", "bytes=$startOffset-$endBound")
+      }
+
+      try {
+        securityHelper
+          .executeGuarded(
+            baseClient = httpClient,
+            initialRequest = reqBuilder.build(),
+            overrides = overrides,
+            onCallCreated = { call -> seg.activeCall = call },
+          )
+          .use { response ->
+            val code = response.code
+            if (!response.isSuccessful && code != 206) {
+              if (code == 404 || code == 410) {
+                throw RemoteFileNotFoundException(code, "File not found on server (HTTP $code)")
+              }
+              if (isMultiSegment && (code == 403 || code == 416 || code == 429 || code == 503)) {
+                throw MultiSegmentRejectedException(code, "HTTP $code on parallel range request")
+              }
+              if ((code == 429 || code == 500 || code == 502 || code == 503 || code == 504) && attempt < MAX_TRANSIENT_RETRIES) {
+                val retryAfterSec = response.header("Retry-After")?.toLongOrNull()?.coerceIn(1L, 6L)
+                throw TransientRetryableException(retryAfterSec?.times(1000L), "HTTP $code ${response.message}")
+              }
+              throw IllegalStateException("HTTP $code ${response.message}")
+            }
+
+            // If we asked for a non-zero offset Range but the server ignored Range and returned 200 OK,
+            // fall back cleanly to single-stream download rather than corrupting segment offsets.
+            if (acceptRanges && startOffset > 0L && code == 200) {
+              throw MultiSegmentRejectedException(200, "Server ignored Range header")
+            }
+
+            val body = response.body ?: throw IllegalStateException("Empty response body")
+            val stream = body.byteStream()
+            val buffer = ByteArray(BUFFER_SIZE)
+
+            while (holder.scope.isActive) {
+              val curEnd = seg.endByte.get()
+              val curOff = seg.currentOffset()
+              if (acceptRanges && curEnd >= 0L && curOff > curEnd) {
+                break
+              }
+
+              val maxAllowed =
+                if (acceptRanges && curEnd >= 0L) {
+                  minOf(buffer.size.toLong(), curEnd - curOff + 1L).toInt()
+                } else {
+                  buffer.size
+                }
+              if (maxAllowed <= 0) break
+
+              val read = stream.read(buffer, 0, maxAllowed)
+              if (read <= 0) break
+
+              val latestEnd = seg.endByte.get()
+              val writeOff = seg.currentOffset()
+              val toWrite =
+                if (acceptRanges && latestEnd >= 0L) {
+                  minOf(read.toLong(), (latestEnd - writeOff + 1L).coerceAtLeast(0L)).toInt()
+                } else {
+                  read
+                }
+              if (toWrite <= 0) break
+
+              rateLimiter.acquire(toWrite)
+
+              val byteBuf = ByteBuffer.wrap(buffer, 0, toWrite)
+              var pos = writeOff
+              while (byteBuf.hasRemaining()) {
+                pos += channel.write(byteBuf, pos)
+              }
+              seg.downloaded.addAndGet(toWrite.toLong())
+              holder.speedMeter.record(toWrite.toLong())
+
+              if (acceptRanges && latestEnd >= 0L && seg.currentOffset() > latestEnd) {
+                break
+              }
+            }
+          }
+        seg.completed.set(true)
+        return
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (p: HttpAuthRequiredException) {
+        throw p
+      } catch (p: UntrustedSslException) {
+        throw p
+      } catch (p: InsecureRedirectException) {
+        throw p
+      } catch (nf: RemoteFileNotFoundException) {
+        throw nf
+      } catch (ms: MultiSegmentRejectedException) {
+        throw ms
+      } catch (tr: TransientRetryableException) {
+        seg.activeCall = null
+        if (attempt >= MAX_TRANSIENT_RETRIES || !holder.scope.isActive) throw tr
+        attempt++
+        delay(tr.delayMs ?: backoffMs(attempt))
+      } catch (io: IOException) {
+        seg.activeCall = null
+        if (!holder.scope.isActive || attempt >= MAX_TRANSIENT_RETRIES) throw io
+        // Only retry mid-stream if server supports Range OR nothing was written yet
+        if (!acceptRanges && seg.downloaded.get() > 0L) throw io
+        attempt++
+        delay(backoffMs(attempt))
+      } finally {
+        seg.activeCall = null
+      }
     }
   }
+
+  private class TransientRetryableException(
+    val delayMs: Long?,
+    override val message: String,
+  ) : IOException(message)
+
+  private fun backoffMs(attempt: Int): Long =
+    when (attempt) {
+      1 -> 700L
+      2 -> 1500L
+      else -> 3000L
+    }
+
+  private fun formatFailureMessage(t: Throwable?): String =
+    when (t) {
+      is RemoteFileNotFoundException -> t.message
+      null -> "Download interrupted"
+      else -> t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
+    }
 
   private data class ProbeResult(
     val finalUrl: String,
@@ -478,68 +656,144 @@ class HttpDownloadRunner(
     val torrentBytes: ByteArray? = null,
   )
 
-  private fun probeRemoteResource(rawUrl: String): ProbeResult {
-    // Attempt HEAD first
-    val headReq = Request.Builder().url(rawUrl).head().header("User-Agent", USER_AGENT).build()
-    val headResult =
-      runCatching {
-        httpClient.newCall(headReq).execute().use { resp ->
-          if (resp.isSuccessful) extractProbeFromResponse(resp, isRangeProbe = false) else null
-        }
-      }.getOrNull()
+  private suspend fun probeRemoteResource(
+    rawUrl: String,
+    overrides: HttpTaskOverrides,
+    holder: RunningHttpJob,
+  ): ProbeResult {
+    // Attempt HEAD first; propagate interactive SSL/Auth/Redirect exceptions, ignore strict HEAD refusals
+    val headReq =
+      Request.Builder()
+        .url(rawUrl)
+        .head()
+        .header("User-Agent", USER_AGENT)
+        .header("Accept", "*/*")
+        .build()
+
+    val headResult: ProbeResult? =
+      try {
+        securityHelper
+          .executeGuarded(httpClient, headReq, overrides) { holder.probeCall = it }
+          .use { resp ->
+            if (resp.isSuccessful) extractProbeFromResponse(resp, isRangeProbe = false) else null
+          }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (p: HttpAuthRequiredException) {
+        throw p
+      } catch (p: UntrustedSslException) {
+        throw p
+      } catch (p: InsecureRedirectException) {
+        throw p
+      } catch (_: Throwable) {
+        null
+      } finally {
+        holder.probeCall = null
+      }
 
     if (headResult != null && !headResult.isTorrentPayload && headResult.totalBytes > 0L) {
       return headResult
     }
 
-    // Fall back to GET with Range: bytes=0-0 (or download full .torrent metadata if torrent URL)
-    val getReq =
-      Request.Builder()
-        .url(rawUrl)
-        .header("User-Agent", USER_AGENT)
-        .header("Range", "bytes=0-0")
-        .build()
-
-    return httpClient.newCall(getReq).execute().use { resp ->
-      if (!resp.isSuccessful && resp.code != 206) {
-        throw IllegalStateException("HTTP ${resp.code} ${resp.message}")
+    // Fall back to GET with Range: bytes=0-0 (and retry plain GET without Range if server rejects 416/400)
+    var useRangeProbe = true
+    var attempt = 0
+    while (true) {
+      val getBuilder =
+        Request.Builder()
+          .url(rawUrl)
+          .header("User-Agent", USER_AGENT)
+          .header("Accept", "*/*")
+      if (useRangeProbe) {
+        getBuilder.header("Range", "bytes=0-0")
       }
-      val contentType = resp.header("Content-Type").orEmpty().lowercase()
-      val dispName = parseContentDispositionFilename(resp.header("Content-Disposition"))
-      val urlPath = resp.request.url.encodedPath.lowercase()
-      val looksLikeTorrent =
-        contentType.contains("bittorrent") ||
-          dispName?.lowercase()?.endsWith(".torrent") == true ||
-          urlPath.endsWith(".torrent")
 
-      if (looksLikeTorrent) {
-        // Fetch full .torrent file cleanly (without Range: 0-0 if 206)
-        val torrentBytes =
-          if (resp.code == 200) {
-            resp.body?.bytes()
-          } else {
-            val fullReq = Request.Builder().url(resp.request.url).header("User-Agent", USER_AGENT).build()
-            httpClient.newCall(fullReq).execute().use { fullResp ->
-              if (!fullResp.isSuccessful) throw IllegalStateException("HTTP ${fullResp.code}")
-              fullResp.body?.bytes()
+      try {
+        securityHelper
+          .executeGuarded(httpClient, getBuilder.build(), overrides) { holder.probeCall = it }
+          .use { resp ->
+            val code = resp.code
+            if (useRangeProbe && (code == 416 || code == 400 || code == 501)) {
+              useRangeProbe = false
+              return@use
             }
-          }
-        if (torrentBytes != null && torrentBytes.isNotEmpty()) {
-          return ProbeResult(
-            finalUrl = resp.request.url.toString(),
-            finalHost = resp.request.url.host,
-            fileName = dispName ?: resp.request.url.pathSegments.lastOrNull()?.takeIf { it.isNotEmpty() },
-            totalBytes = torrentBytes.size.toLong(),
-            acceptRanges = false,
-            eTag = resp.header("ETag"),
-            lastModified = resp.header("Last-Modified"),
-            isTorrentPayload = true,
-            torrentBytes = torrentBytes,
-          )
-        }
-      }
+            if (code == 404 || code == 410) {
+              throw RemoteFileNotFoundException(code, "File not found on server (HTTP $code)")
+            }
+            if (!resp.isSuccessful && code != 206) {
+              if ((code == 429 || code == 502 || code == 503 || code == 504) && attempt < MAX_TRANSIENT_RETRIES) {
+                attempt++
+                delay(backoffMs(attempt))
+                return@use
+              }
+              throw IllegalStateException("HTTP $code ${resp.message}")
+            }
 
-      extractProbeFromResponse(resp, isRangeProbe = true)
+            val contentType = resp.header("Content-Type").orEmpty().lowercase()
+            val dispName = parseContentDispositionFilename(resp.header("Content-Disposition"))
+            val urlPath = resp.request.url.encodedPath.lowercase()
+            val looksLikeTorrent =
+              contentType.contains("bittorrent") ||
+                dispName?.lowercase()?.endsWith(".torrent") == true ||
+                urlPath.endsWith(".torrent")
+
+            if (looksLikeTorrent) {
+              val torrentBytes =
+                if (code == 200) {
+                  resp.body?.bytes()
+                } else {
+                  val fullReq =
+                    Request.Builder()
+                      .url(resp.request.url)
+                      .header("User-Agent", USER_AGENT)
+                      .build()
+                  securityHelper
+                    .executeGuarded(httpClient, fullReq, overrides) { holder.probeCall = it }
+                    .use { fullResp ->
+                      if (fullResp.code == 404 || fullResp.code == 410) {
+                        throw RemoteFileNotFoundException(
+                          fullResp.code,
+                          "File not found on server (HTTP ${fullResp.code})",
+                        )
+                      }
+                      if (!fullResp.isSuccessful) throw IllegalStateException("HTTP ${fullResp.code}")
+                      fullResp.body?.bytes()
+                    }
+                }
+              if (torrentBytes != null && torrentBytes.isNotEmpty()) {
+                return ProbeResult(
+                  finalUrl = resp.request.url.toString(),
+                  finalHost = resp.request.url.host,
+                  fileName = dispName ?: resp.request.url.pathSegments.lastOrNull()?.takeIf { it.isNotEmpty() },
+                  totalBytes = torrentBytes.size.toLong(),
+                  acceptRanges = false,
+                  eTag = resp.header("ETag"),
+                  lastModified = resp.header("Last-Modified"),
+                  isTorrentPayload = true,
+                  torrentBytes = torrentBytes,
+                )
+              }
+            }
+
+            return extractProbeFromResponse(resp, isRangeProbe = useRangeProbe)
+          }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (p: HttpAuthRequiredException) {
+        throw p
+      } catch (p: UntrustedSslException) {
+        throw p
+      } catch (p: InsecureRedirectException) {
+        throw p
+      } catch (nf: RemoteFileNotFoundException) {
+        throw nf
+      } catch (io: IOException) {
+        if (attempt >= MAX_TRANSIENT_RETRIES) throw io
+        attempt++
+        delay(backoffMs(attempt))
+      } finally {
+        holder.probeCall = null
+      }
     }
   }
 

@@ -1,53 +1,52 @@
-# MIES Design Language
+# Hoor Design Language
 ## Android Design System — iGet Reference Specification
-### Visual Language, Bilingual LTR/RTL Architecture, Interaction Model & Performance Standard
+### Visual Language, Symmetrical Shell Architecture, Bilingual LTR/RTL & Engineering Standard
 
-**Version:** 2.3 (iGet Production Edition)  
+**Version:** 0.1 *(Successor to MIES 2.3 — iGet Production Edition)*  
 **Publisher:** Hoorband Studio (`https://hoorband.com` · `info@hoorband.com`)  
-**Reference Application:** iGet (`com.hoorband.iget`)  
-**Platform:** Android (API 26+, Adaptive Tablet-First & Handheld-Ready)  
-**Language Scope:** Bilingual English (LTR) & Persian / فارسی (RTL) with Build-Time Language Toggle  
+**Reference Application:** iGet Download Manager (`com.hoorband.iget` · `v1.0.0`)  
+**Platform:** Android (API 26–36, Edge-to-Edge, Adaptive Handheld & Tablet)  
+**Language Scope:** Bilingual English (LTR) & Persian / فارسی (RTL) with Build-Time Toggle  
 **Design Philosophy:** Less Is More — Quiet Precision  
-**Product Philosophy:** Professional Capability. Minimal Resource Consumption.  
+**Product Philosophy:** Professional Capability. Minimal Resource Consumption.
 
 ---
 
-## Summary of v2.3 Evolution
+## Summary of Evolution (MIES 2.3 → Hoor v0.1)
 
-This edition updates the design language to match the implemented **iGet** architecture:
+**Hoor Design Language v0.1** codifies the refined visual, structural, and reliability architecture proven in **iGet Download Manager**:
 
-1. **Neutral Granite & Deep Granite Discipline:** Enforces the exact 11-token Granite (Light) and Deep Granite (Dark) palettes, paired with one user-configurable muted Accent Color (`Muted Blue` default) and zero decorative color clutter.
-2. **Bilingual LTR/RTL & Bundled Typography:** Replaces English-only constraints with full English (LTR, system sans-serif) and Persian (RTL, locally bundled `Vazirmatn` font family) support, guarded by a build-time toggle (`ENABLE_LANGUAGE_SWITCHER`) and BiDi isolation on numeric transfer/speed indicators.
-3. **Streamlined Two-Row Ribbon & Persistent Sidebar:** Combines the Hamburger trigger, Ribbon Tabs (`Download`, `Queue`, `View`), Pin, and Collapse controls on a compact 48dp upper row, above a single non-wrapping 48dp command strip supporting Icon-Only, Icon + Label, and Label-Only modes with contextual state highlighting. Automatically docks the 312dp Application Menu as a persistent sidebar at `width >= 840dp`.
-4. **Domain-Focused Status Bar + Dedicated Resource Monitor:** Moves live CPU, GPU, RAM, Network, Storage, and Battery Task-Manager charts (500ms rolling 30s history) into a dedicated **Resource Usage** section in the Application Menu, leaving the mandatory bottom Status Bar clean for live active/total counts, BiDi-safe download/upload rates, Scheduler window, and Speed Limit cap.
+1. **Pixel-Matched Grid & Symmetrical Rounded Panels:** Establishes strict `8.dp` (`space2`) outer margins on all four edges (`start`, `end`, `top`, `bottom`) and `9.dp` (`radiusPanel`) corner radii across both the Workspace box and Application Menu cards, anchored between a synchronized two-tier `48.dp + 48.dp` upper header/ribbon and a synchronized `50.dp` bottom status/footer strip.
+2. **Pane-Scoped Edge-to-Edge Safe Insets:** Isolates `displayCutout` insets per pane (`menuSafePadding` vs `shellSafePadding`) in persistent side-by-side layouts (`>= 840.dp`), computes outer clearance via `maxOf(edgePad, cutout)` without additive margin bloat, and restricts rounded-corner clearance (`extraBottomFromCorner`) strictly to `bottomInset`.
+3. **Streamlined Navigation Menu & Identity Footer:** Replaces the legacy Appearance section with **Interface** (housing Language, Theme, Accent, and all Ribbon/Status/Button visibility toggles), replaces the separate footer card with a clean two-tier branded header (`[Logo] iGet Download Manager v1.0.0` + `Options:` sub-row) and a Status-Bar-aligned footer (`Developed by Hoorband Studio` link + copyright + adaptive `Exit` button obeying button label/icon preferences).
+4. **8-Second Rolling Speed Monitor & Build-Flagged Telemetry:** Promotes a dedicated **Speed Monitor** accordion section (`0.5s`-sampled 8-second moving average chart with `50%` opacity area fills for Download and Upload), while gating heavy hardware Resource Usage telemetry behind `AppBuildFeatures.ENABLE_RESOURCE_USAGE`.
+5. **Interactive Torrent/Magnet Staging & Lifecycle Hardening:** Introduces staged `.torrent` / `magnet:?` metadata & tracker prefetching with hierarchical file-selection trees, user-visible `.nomedia` temporary staging directories, user-friendly network mode pills (`Any Network` / `Wi-Fi Only`), and crash-resilient foreground service & Room transaction contracts.
 
 ---
 
 # 1. PURPOSE AND SCOPE
 
-This specification defines the visual system, shell layout, interaction contracts, localization rules, and performance discipline for **iGet** and companion Android applications by **Hoorband Studio**.
-
-Modern Android hardware offers desktop-class CPU, memory, storage, and networking capabilities. Applications should expose full professional capability—multi-segment downloads, BitTorrent/Magnet swarm management, queue ordering, speed limiting, scheduling, and real-time hardware telemetry—without desktop visual clutter or wasteful rendering overhead.
+This specification defines the visual language, spatial grid, interaction patterns, localization rules, and systems engineering discipline for **iGet Download Manager** and all Android applications crafted by **Hoorband Studio**.
 
 ## 1.1 Core Statement
 
 **Professional Capability. Minimal Resource Consumption.**
 
-Every visual token, surface, control, and background collector must justify its CPU, GPU, memory, and battery footprint.
+Every surface, border, chart, and background worker must deliver desktop-grade utility without visual noise, wasted pixels, or unguarded runtime overhead.
 
-## 1.2 Engineering & Design Principles
+## 1.2 Design & Engineering Principles
 
-1. **Less Is More:** Eliminate decorative complexity while keeping professional workflows one tap or click away.
-2. **Quiet Precision:** Rely on thin 1dp borders, subtle lightness steps, and restrained accents rather than heavy shadows or bright fills.
-3. **True Functional Integrity:** Every visible control, ribbon command, menu switch, and telemetry metric must execute real logic backed by durable persistence (`Room`), `OkHttp`, `jlibtorrent`, SAF storage, and foreground services. Never render placeholder data or dead-end controls.
-4. **Bilingual Parity:** Maintain identical command hierarchy, spacing, and clarity in both English (LTR) and Persian (RTL), while protecting directional technical strings (URLs, speeds, timers) from BiDi reversal.
-5. **Resource Discipline:** Real-time hardware telemetry must sample on background threads at fixed intervals (`500ms`), pause when backgrounded, and throttle UI state emission when the chart panel is closed.
+1. **Less Is More:** Remove redundant chrome, drop shadows, and decorative color clutter so user content and controls remain sharp and immediately scannable.
+2. **Architectural Alignment:** Horizontal dividers, header tiers, rounded container margins (`8.dp`), corner radii (`9.dp`), and bottom utility bars must align seamlessly across adjacent panes in both Portrait (drawer) and Landscape/Tablet (split-view).
+3. **Quiet Precision:** Communicate hierarchy through `1.dp` structural borders, subtle Granite lightness steps, tabular numerals (`tnum`), and a single restrained Accent Color.
+4. **True Functional Integrity:** Never ship placeholder controls or fake telemetry. Every visible action connects directly to persistent `Room` state, `OkHttp`, `jlibtorrent`, Storage Access Framework (`SAF`), or foreground service execution.
+5. **Bilingual Parity:** Maintain identical structure, spacing, and tactile behavior in English (`LTR`) and Persian (`RTL`), while shielding directional technical strings (transfer rates, speeds, URLs, timers) from BiDi inversion.
 
 ---
 
 # 2. VISUAL FOUNDATION & COLOR TOKENS
 
-All colors are provided via centralized semantic tokens (`MiesColors` via `LocalMiesColors`) and bridged into `MaterialTheme.colorScheme`. Hardcoded hex values inside UI composables are strictly prohibited.
+All colors flow through centralized semantic tokens (`MiesColors` via `LocalMiesColors`, bridged into `MaterialTheme.colorScheme`). Hardcoded hex strings inside UI composables are forbidden.
 
 ## 2.1 Neutral Grayscale Palettes
 
@@ -55,44 +54,44 @@ All colors are provided via centralized semantic tokens (`MiesColors` via `Local
 
 | Token | Role | HEX |
 |---|---|---|
-| `background` | Root canvas, Ribbon header, Status Bar | `#E7E7E5` |
-| `surface` | Command strip, drawer body, input fields, secondary buttons | `#EEEEEC` |
-| `surfaceElevated` | Cards, dialogs, dropdown menus, menu accordion cards | `#F3F3F1` |
-| `textPrimary` | Primary labels, titles, active tab text | `#333331` |
-| `textSecondary` | Metadata, subtitles, inactive tab labels | `#686865` |
-| `textTertiary` | Captions, inactive scheduler, hints | `#8A8A86` |
-| `border` | 1dp structural outlines & dividers between shell regions | `#C9C9C5` |
-| `divider` | Subtle list row separators & progress tracks | `#D8D8D4` |
-| `disabled` | Disabled icons and labels | `#B8B8B3` |
-| `iconPrimary` | Primary toolbar and row action icons | `#555550` |
-| `iconSecondary` | Secondary chevrons, disclosure and metadata icons | `#858580` |
-| `onAccent` | Text/icons rendered atop solid accent fills | `#F3F3F1` |
+| `background` | Root canvas, Header/Ribbon top tier, Status/Footer bar | `#E7E7E5` |
+| `surface` | Command strip, `Options:` sub-tier, inputs, secondary pills | `#EEEEEC` |
+| `surfaceElevated` | Rounded Workspace panel, accordion cards, dialogs, menus | `#F3F3F1` |
+| `textPrimary` | Titles, active tab labels, primary values | `#333331` |
+| `textSecondary` | Subtitles, metadata, inactive tabs, developer prefix | `#686865` |
+| `textTertiary` | Captions, copyright line, inactive scheduler hints | `#8A8A86` |
+| `border` | `1.dp` structural outlines & shell region dividers | `#C9C9C5` |
+| `divider` | Subtle row separators & progress tracks | `#D8D8D4` |
+| `disabled` | Disabled controls and text | `#B8B8B3` |
+| `iconPrimary` | Primary toolbar and action icons | `#555550` |
+| `iconSecondary` | Chevrons, metadata and disclosure icons | `#858580` |
+| `onAccent` | Text/icons rendered over solid accent fills | `#F3F3F1` |
 
 ### Dark Theme — Deep Granite (Default)
 
 | Token | Role | HEX |
 |---|---|---|
-| `background` | Root canvas, Ribbon header, Status Bar | `#292A29` |
-| `surface` | Command strip, drawer body, input fields, secondary buttons | `#323332` |
-| `surfaceElevated` | Cards, dialogs, dropdown menus, menu accordion cards | `#3B3C3A` |
-| `textPrimary` | Primary labels, titles, active tab text | `#E4E4E0` |
-| `textSecondary` | Metadata, subtitles, inactive tab labels | `#B0B0AA` |
-| `textTertiary` | Captions, inactive scheduler, hints | `#8D8D87` |
-| `border` | 1dp structural outlines & dividers between shell regions | `#555651` |
-| `divider` | Subtle list row separators & progress tracks | `#41423F` |
-| `disabled` | Disabled icons and labels | `#666760` |
-| `iconPrimary` | Primary toolbar and row action icons | `#D0D0CA` |
-| `iconSecondary` | Secondary chevrons, disclosure and metadata icons | `#A2A29B` |
-| `onAccent` | Text/icons rendered atop solid accent fills | `#292A29` |
+| `background` | Root canvas, Header/Ribbon top tier, Status/Footer bar | `#292A29` |
+| `surface` | Command strip, `Options:` sub-tier, inputs, secondary pills | `#323332` |
+| `surfaceElevated` | Rounded Workspace panel, accordion cards, dialogs, menus | `#3B3C3A` |
+| `textPrimary` | Titles, active tab labels, primary values | `#E4E4E0` |
+| `textSecondary` | Subtitles, metadata, inactive tabs, developer prefix | `#B0B0AA` |
+| `textTertiary` | Captions, copyright line, inactive scheduler hints | `#8D8D87` |
+| `border` | `1.dp` structural outlines & shell region dividers | `#555651` |
+| `divider` | Subtle row separators & progress tracks | `#41423F` |
+| `disabled` | Disabled controls and text | `#666760` |
+| `iconPrimary` | Primary toolbar and action icons | `#D0D0CA` |
+| `iconSecondary` | Chevrons, metadata and disclosure icons | `#A2A29B` |
+| `onAccent` | Text/icons rendered over solid accent fills | `#292A29` |
 
 **Neutrality Rules:**
-- Pure `#FFFFFF` and `#000000` are forbidden as standard UI surfaces or text colors.
-- Dark theme defaults to `MiesThemeMode.DARK` on first launch; users may switch between **System**, **Light**, and **Dark** at runtime.
-- Never tint root backgrounds or list surfaces with green, blue, or warm hues.
+- Pure `#FFFFFF` and `#000000` are prohibited as UI surfaces or text colors.
+- Default first-launch theme is **Dark (Deep Granite)**; runtime switching supports **System**, **Light**, and **Dark**.
+- Root backgrounds and list canvases remain strictly neutral Granite.
 
 ## 2.2 Single-Accent Color System
 
-Only **one** non-neutral Accent Color is active at a time. The default accent is **Muted Blue (`#718DA8`)**.
+Only **one** non-neutral Accent Color is active globally (**Muted Blue** default):
 
 | Accent Name | Dark / Base HEX | Light Action HEX |
 |---|---|---|
@@ -106,15 +105,16 @@ Only **one** non-neutral Accent Color is active at a time. The default accent is
 | Soft Amber | `#B39360` | `#937544` |
 
 Derived accent tokens:
-- `accentContainer`: `accent.copy(alpha = 0.16f)` (Light) / `accent.copy(alpha = 0.20f)` (Dark) — used for active switches, highlighted state borders/pills, and primary icon emphasis.
-- `selectedSurface`: `accent.copy(alpha = 0.10f)` (Light) / `accent.copy(alpha = 0.12f)` (Dark) — used for selected download rows/cards.
+- `accentContainer`: `accent.copy(alpha = 0.16f)` (Light) / `accent.copy(alpha = 0.20f)` (Dark) — active filter pills, switches, and highlighted ribbon states.
+- `selectedSurface`: `accent.copy(alpha = 0.10f)` (Light) / `accent.copy(alpha = 0.12f)` (Dark) — selected queue rows/cards.
+- **Semantic Inline Links & Badges:** Version tags (`v1.0.0`) and clickable attribution links (`Hoorband Studio`) use `colors.accent` (underlined for links).
 
-## 2.3 Telemetry Graph Color Exception
+## 2.3 Chart Series Palette (Speed Monitor & Telemetry)
 
-To replicate familiar Task-Manager legibility inside the **Resource Usage** panel without introducing backdrop blur:
-- `chartAppBlue`: `#4F8CC2` (Light) / `#6DA8D6` (Dark), rendered as a solid stroke with **50% alpha (`0.50f`)** area fill representing **App consumption**.
-- `chartSystemGreen`: `#539B6D` (Light) / `#72B588` (Dark), rendered as a solid stroke with **50% alpha (`0.50f`)** area fill representing **Total System consumption**.
-- Unfilled canvas area above the system curve represents **Available / Free** capacity.
+For dual-series timeline charts (`SpeedMonitorPanel` and optional `ResourceUsagePanel`):
+- `chartSystemGreen`: `#539B6D` (Light) / `#72B588` (Dark) — **Download Speed** (or System load) with `1.5.dp` rounded stroke and **50% alpha (`0.50f`)** area fill to baseline.
+- `chartAppBlue`: `#4F8CC2` (Light) / `#6DA8D6` (Dark) — **Upload Speed** (or App load) with `1.5.dp` rounded stroke and **50% alpha (`0.50f`)** area fill to baseline.
+- Chart grid uses crisp `4 × 6` subdivisions in `colors.divider.copy(alpha = 0.7f)` inside a `colors.background` frame bordered by `1.dp` `colors.border`.
 
 ---
 
@@ -122,144 +122,131 @@ To replicate familiar Task-Manager legibility inside the **Resource Usage** pane
 
 ## 3.1 Borders & Corner Radii (`MiesDimens`)
 
-- **Standard Border Width:** `1.dp` (`borderWidth`). Avoid heavy elevation drop shadows (`0.dp` shadow elevation across cards, buttons, and menus).
+- **Standard Border Width:** `1.dp` (`borderWidth`); `0.dp` drop shadows on cards, panels, and buttons.
 - **Corner Radius Scale:**
-  - `radiusSmall`: `4.dp` (small badges, segmented-selector inner pills, swatch chips)
-  - `radiusButton` / `radiusInput` / `radiusSmallContainer`: `6.dp` (buttons, text fields, ribbon action tiles, resource cards)
-  - `radiusCard` / `radiusNavSelection`: `8.dp` (accordion cards, grid cards, dialog file boxes)
-  - `radiusDialog` / `radiusPanel`: `9.dp` (modal dialogs and large panels)
+  - `radiusSmall`: `4.dp` — badges, segmented-selector inner tabs, chart frames, small inline links.
+  - `radiusButton` / `radiusInput` / `radiusSmallContainer`: `6.dp` — action buttons, text fields, ribbon pills, filter boxes, menu brand logo badge.
+  - `radiusCard` / `radiusNavSelection`: `8.dp` — item cards inside lists/grids and dialog file containers.
+  - `radiusDialog` / `radiusPanel`: `9.dp` — **all top-level workspace panels, menu accordion cards, and modal dialogs**.
 
-## 3.2 Spacing Scale (`4dp` Grid)
+## 3.2 Spacing & Symmetrical Margin Contract (`4.dp` Grid)
 
 `space1 = 4.dp`, `space2 = 8.dp`, `space3 = 12.dp`, `space4 = 16.dp`, `space5 = 20.dp`, `space6 = 24.dp`, `space8 = 32.dp`, `space10 = 40.dp`, `space12 = 48.dp`.
+
+**Hoor v0.1 Rounded-Container Margin Contract:**
+- Every primary rounded panel (`Downloads` workspace box and all Application Menu accordion cards) uses **`8.dp` (`space2`)** on all four outer edges (`start`, `end`, `top`, `bottom`), with **`12.dp` (`space3`)** internal content padding.
+- Across the `1.dp` vertical split-view divider (`maxWidth >= 840.dp`), both panels sit exactly `8.dp` from the divider (`8.dp | 1.dp | 8.dp`).
 
 ## 3.3 Typography & Localization Pairing
 
 | Token | Size | Line Height | Weight |
 |---|---|---|---|
-| `display` | `28sp` | `34sp` | Medium (500) |
-| `pageTitle` | `22sp` | `28sp` | Medium (500) |
-| `sectionTitle` | `16sp` | `22sp` | SemiBold (600) |
-| `bodyLarge` | `16sp` | `24sp` | Regular (400) |
-| `body` | `14sp` | `20sp` | Regular (400) |
-| `secondary` | `12sp` | `16sp` | Regular (400) |
-| `caption` | `11sp` | `14sp` | Regular (400) |
-| `button` | `14sp` | `18sp` | Medium (500) |
+| `display` | `28.sp` | `34.sp` | Medium (500) |
+| `pageTitle` | `22.sp` | `28.sp` | Medium (500) |
+| `sectionTitle` | `16.sp` | `22.sp` | SemiBold (600) |
+| `bodyLarge` | `16.sp` | `24.sp` | Regular (400) |
+| `body` | `14.sp` | `20.sp` | Regular (400) |
+| `secondary` | `12.sp` | `16.sp` | Regular (400) |
+| `caption` | `11.sp` | `14.sp` | Regular (400) |
+| `button` | `14.sp` | `18.sp` | Medium (500) |
 
-- **English (`LTR`):** Uses Android system `FontFamily.SansSerif` (Roboto).
-- **Persian (`RTL`):** Uses locally bundled **Vazirmatn** `.ttf` fonts (`Regular`, `Medium`, `SemiBold`, `Bold` in `res/font/vazirmatn_*.ttf`)—never runtime downloadable fonts.
-- **Tabular Numerals:** Apply `fontFeatureSettings = "tnum"` on download speeds, sizes, ETAs, percentages, scheduler times, and telemetry readouts to eliminate horizontal jitter during 500ms updates.
-- **Store / Build Feature Switch:** `AppBuildFeatures.ENABLE_LANGUAGE_SWITCHER` (`1` = expose English/Persian switcher in Settings; `0` = strip switcher and lock English LTR for international store variants).
-
----
-
-# 4. ICONOGRAPHY
-
-All UI symbols use `MiesIcons`, constructed as uniform `24 × 24dp` Compose `ImageVector` outlines:
-- **Stroke:** `1.7dp` width, `StrokeCap.Round`, `StrokeJoin.Round`, zero decorative gradients.
-- **Tactile Clarity:** Overflow menus (`MoreVertical`) and drag grips use `1.7f` dot radii for clear visual contrast on high-DPI screens.
-- **Sizing:** `18dp` inside Ribbon/Header buttons (`36–48dp` interactive hit area), `16dp` inside compact menu/row headers, `12dp` inside Status Bar speed arrows.
+- **English (`LTR`):** System `FontFamily.SansSerif`.
+- **Persian (`RTL`):** Locally bundled **Vazirmatn** `.ttf` family (`Regular`, `Medium`, `SemiBold`, `Bold` in `res/font/vazirmatn_*.ttf`).
+- **Tabular Numerals:** `fontFeatureSettings = "tnum"` on live speeds, ETA, progress %, scheduler windows, and chart readouts.
+- **Language Switcher Feature Flag:** `AppBuildFeatures.ENABLE_LANGUAGE_SWITCHER` (`1` = shown under **Interface**; `0` = hidden and locked to English LTR).
 
 ---
 
-# 5. APPLICATION SHELL ARCHITECTURE
+# 4. ICONOGRAPHY & BRAND MARK
 
-`MiesDownloadManagerScreen` (`MiesApplicationShell.kt`) enforces an edge-to-edge (`enableEdgeToEdge()`) adaptive container honoring display cutouts, system status/navigation bars, and rounded screen corners via `rememberMiesDisplaySafePadding()`.
-
-## 5.1 Adaptive Dual-Layout Structure
-
-- **Compact & Medium Windows (`maxWidth < 840.dp`):**
-  - Uses `ModalNavigationDrawer` for the `312dp` Application Menu.
-  - Displays the Hamburger button at the leading edge of the Ribbon's upper row.
-- **Expanded / Tablet Windows (`maxWidth >= 840.dp`):**
-  - Docks the `312dp` Application Menu permanently as a side panel separated by a `1dp` border, omitting the redundant Hamburger button from the Ribbon header.
-
-## 5.2 Two-Row Command Ribbon (`MiesRibbon`)
-
-The Ribbon sits at the top of the main shell column (and may be hidden entirely via `Show Ribbon` in Appearance settings, in which case the Workspace header exposes a compact expand button):
-
-### Upper Row (`48dp` height + `topInset` / `cutoutStart` / `cutoutEnd`)
-1. **Hamburger Button** (leading edge, shown only on `< 840dp`).
-2. **Horizontal Tab Strip:** `Download`, `Queue`, `View` — active expanded tab shows `FontWeight.Medium`, `textPrimary`, and a `30dp × 2dp` bottom accent bar.
-3. **Trailing Controls:** **Pin** toggle (visible when expanded) + **Collapse/Expand** chevron.
-
-### Lower Command Strip (`48dp` height, `colors.surface`, single non-wrapping horizontal row)
-- **Presentation Modes:** User-configurable between **Icon-Only** (default), **Icon + Label**, and **Label-Only** (`showButtonLabels` / `showButtonIcons`).
-- **Auto-Hide & Pin States (`RibbonState`):**
-  - `PINNED`: Lower command strip remains permanently open.
-  - `EXPANDED` (when `autoHideRibbon = true`): Temporarily revealed on tab tap or expand trigger; automatically collapses when executing a command, interacting with the Workspace, or pressing Back.
-  - `COLLAPSED`: Lower strip hidden to maximize Workspace height; upper row stays accessible.
-- **Implemented Tab Commands:**
-  - **Download:** `Add` (accent-highlighted) · `Export` | `Location` · `Redownload` · `Recheck` (enabled for Torrent/Magnet selection) · `Trackers` (enabled for Torrent/Magnet selection) | `Remove` · `Delete + Files`.
-  - **Queue:** `Start` · `Force Start` · `Pause` · `Stop` | `Start All` · `Stop All` | `Order` dropdown (`Order Added`, `Name`, `Size`, `Progress`).
-  - **View:** `Filter` dropdown (`All`, `Active`, `Paused`, `Completed`, `Failed`) · `Sort` dropdown (`Date Added`, `Name`, `Size`, `Type`, `Progress`) · `Search` toggle | `List` / `Grid` layout switch | `Reset`.
-
-### Contextual Ribbon State Highlighting
-In the **Queue** tab, when items are selected, `Start`, `Force Start`, `Pause`, and `Stop` dynamically highlight **only** the state shared by all currently selected items (e.g., `Pause` highlights only if selected items are `PAUSED`; `Force Start` highlights only when active/seeding with `forceStarted = true`). Unselected or mixed-state buttons never display misleading default highlights.
-
-## 5.3 Application Menu (`MiesApplicationMenu` — 312dp)
-
-Uses a scrollable **single-accordion** column (at most one section expanded at a time) plus a pinned footer card:
-
-1. **Settings:** Default Download Folder (`OpenDocumentTree` SAF picker), `Pause on metered network`, `Auto-start queued items`, `Language` (`English` / `فارسی`, controlled by `ENABLE_LANGUAGE_SWITCHER`), `Segments` stepper (`1–16`), `Parallel Slots` stepper (`1–8`).
-2. **Appearance:** `Theme` (`System` / `Light` / `Dark`), `Accent Color` (8 swatches), and toggles for `Show Ribbon`, `Show Ribbon Icons`, `Auto-hide Ribbon`, `Show Status Bar`, `Show Button Labels`, and `Show Button Icons`.
-3. **Scheduler:** Master enable switch + `Start Time` and `End Time` steppers (`HH:mm`).
-4. **Speed Limiter:** Master enable switch + `Download` and `Upload` cap steppers with `KB/s` / `MB/s` unit selectors.
-5. **Resource Usage:** Embedded Task-Manager live monitor (`0.5s` sample cadence, 60-point / 30-second rolling charts) displaying:
-   - **RAM:** App PSS (`blue 50%`), System Used (`green 50%`), Available.
-   - **CPU:** App Process CPU (`Process.getElapsedCpuTime`), System CPU (`/proc/stat`, `cpufreq`, `/proc/loadavg` fallback), core count, source label.
-   - **GPU:** App Render (`Window.FrameMetrics` GPU/total render time), System GPU (Adreno/Mali/devfreq sysfs when readable). Zero fake interpolation; fixed 500ms tick progression prevents flat-line stretching across idle periods.
-   - **Network:** App vs System `TrafficStats` throughput + active transport (`Wi-Fi`, `Cellular`, `Ethernet`, `VPN`, `Offline`) and adaptive peak scale.
-   - **Storage / Disk:** App `/proc/self/io` & System `/proc/diskstats` throughput, App data footprint, Used/Free device storage (`StatFs`).
-   - **Battery & Power:** Charge level, charging/discharging state, real-time Power (`W`) & Current (`mA`), temperature (`°C`), and voltage (`mV`).
-6. **Footer Identity Card:** Displays `iGet` · `v1.0.0`, `Developer: Hoorband Studio`, `https://hoorband.com`, `info@hoorband.com`, and a destructive `Exit` action (`finishAffinity()`).
-
-## 5.4 Workspace (`DownloadWorkspace` & `DownloadItemRow`)
-
-Occupies all remaining vertical space (`Modifier.weight(1f)`):
-- Supports **List** (`LazyColumn`) and responsive **Grid** (`LazyVerticalGrid`) modes.
-- Header bar shows `Downloads` (or `<N> Selected` with `Select All` / `Clear`), optional inline Search bar, and compact `Expand Ribbon` trigger if the Ribbon is hidden.
-- Each item displays: source/file-type icon (or multi-select checkbox), title, host + status pill (`Downloading`, `Paused`, `Stopped`, `Queued`, `Completed`, `Failed`, `Seeding`, `Force`), linear progress bar, speed / transferred / ETA / segments, and a bold `MoreVertical` (`⋮`) menu offering `Details`, `Start`/`Pause`/`Stop`, `Force Start`, `Start/Stop Seeding`, `Set Location`, `Redownload`, `Force Recheck`, `Edit Trackers`, `Move to Top`, `Move to Bottom`, `Select`/`Deselect`, `Remove`, and `Delete + Files`.
-- Supports multi-input interactions: Tap, Long-Press context menu, Desktop Right-Click context menu, pointer hover states, and Back-button unwinding (`Dialog -> Drawer -> Search -> Selection -> Temporary Ribbon`).
-
-## 5.5 Mandatory Two-Line Status Bar (`MiesStatusBar`)
-
-Anchored at the bottom (`statusBarMinHeight = 50.dp` + `bottomInset` + side cutout safe padding), toggleable via `Show Status Bar` (enabled by default):
-- **Leading Column (2 lines):**
-  - Line 1: `<N> active · <M> total` (prefixed by `<K> sel ·` when items are selected).
-  - Line 2 (BiDi-locked `LayoutDirection.Ltr`): `[dlSpeed] [↓]` · `4dp bold dot` · `[↑] [ulSpeed]`.
-- **Trailing Column (2 lines, right-aligned):**
-  - Line 1: `Sched: HH:mm–HH:mm` (or `No schedule`).
-  - Line 2: `Limit: ↓X · ↑Y` (or `Limit: Unlimited`).
-
-## 5.6 Modals & System Dialogs (`DownloadDialogsHost`)
-
-All dialogs share `MiesDialog` (`9dp` corner radius, `1dp` border, `surfaceElevated` background, solid dim scrim without blur):
-- **Add Downloads:** Mixed multi-line URL/magnet/torrent input, `Paste`, `.torrent` file picker (`OpenDocument`), and segment count selector.
-- **Download Details:** Metadata summary (host, save path, source URL/magnet, status note), tracker list, and per-file BitTorrent priority checkboxes (`Select All`, `Select None`, `Invert`).
-- **Set Location:** Folder path text field + `Browse Device Folder` (`OpenDocumentTree`).
-- **Edit Trackers:** Multi-line announce URL editor for BitTorrent/Magnet tasks.
-- **Delete + Files:** Explicit destructive confirmation removing both queue entries and local/exported files.
-- **Export Queue List:** Formatted `.txt` queue preview with `Copy All` and `CreateDocument` (`iget-queue.txt`) file export.
+- **UI Icons (`MiesIcons`):** Uniform `24 × 24.dp` vector outlines (`1.7.dp` stroke, `StrokeCap.Round`, `StrokeJoin.Round`), `18.dp` in ribbon/footer buttons, `16.dp` in menu/workspace headers, `12.dp` in status-bar transfer arrows.
+- **App Logo & Adaptive Icon:** Minimal monochrome download stroke vector (`ic_launcher_foreground.xml` in `#E4E4E0` over `#292A29 → #353735` Deep Granite adaptive background, plus `24.dp` UI vector `ic_brand_logo.xml`), rendered at `26.dp` (`16.dp` icon inside a `surfaceElevated` `radiusButton` `6.dp` framed badge with `1.dp` border) in the Application Menu header.
 
 ---
 
-# 6. LIFECYCLE, PERSISTENCE & PERFORMANCE ENGINEERING
+# 5. APPLICATION SHELL & SAFE-INSET ARCHITECTURE
 
-- **Persistence (`Room` — `iget.db`):** Stores `DownloadTaskEntity`, `DownloadSegmentEntity`, `TorrentFileEntity`, and `AppSettingsEntity` so queue items, segment byte ranges, torrent file selections, theme, accent, language, scheduler, and speed limits survive process restarts.
-- **Transfer Engines:**
-  - **HTTP/HTTPS (`HttpDownloadRunner`):** `HEAD` + `Range: bytes=0-0` probing, positional `FileChannel` multi-segment writes, and **dynamic connection work-stealing** (when any segment finishes and closes its connection, the largest remaining active segment `>= 256 KB` is split in half and immediately assigned to a newly spawned HTTP Range connection).
-  - **BitTorrent & Magnet (`TorrentEngine` via `jlibtorrent`):** DHT, LSD, UPnP/NAT-PMP, uTP, `.resume` persistence, live metadata capture, selective file priorities (`NORMAL` / `IGNORE`), `forceRecheck()`, tracker replacement, and seeding control.
-- **Foreground Execution & Storage:** `DownloadForegroundService` (`foregroundServiceType="dataSync"`, channel `iget_transfers`) keeps active downloads/seeds alive with live speed notifications; completed files export without broad storage permissions via SAF `OpenDocumentTree` or `MediaStore.Downloads` (`API 29+`).
-- **Telemetry Overhead Guard:** FrameMetrics attach only while the Activity is `STARTED`; `500ms` sampling runs on `Dispatchers.IO`; Compose chart recomposition is skipped whenever the `Resource Usage` section is collapsed or the drawer is closed.
+`MiesDownloadManagerScreen` (`MiesApplicationShell.kt`) runs full edge-to-edge (`enableEdgeToEdge()`) with hardware-aware insets via `rememberMiesDisplaySafePadding()`.
+
+## 5.1 Pane-Scoped Safe-Area Rules (`MiesSafeInsets`)
+
+1. **Vertical Rounded-Corner Clearance Only:** API 31+ `RoundedCorner` radii (`POSITION_BOTTOM_LEFT`, `POSITION_BOTTOM_RIGHT`) adjust **`bottomInset`** (`extraBottomFromCorner`) so bottom status/footer text never clips in curved corners. Corner radii **never** inflate left or right horizontal margins.
+2. **Outer-Only Cutout Clearance:** `cutoutStart` / `cutoutEnd` measure `WindowInsets.displayCutout` only on the physical edge(s) touching the screen bezel:
+   - In **Persistent Split-View (`maxWidth >= 840.dp`)**:
+     - Menu receives `menuSafePadding = safePadding.copy(cutoutEnd = 0.dp, ...)`
+     - Workspace shell receives `shellSafePadding = safePadding.copy(cutoutStart = 0.dp, ...)`
+   - In **Drawer Mode (`< 840.dp`)**: Menu zeroes `cutoutEnd`; Workspace uses full `safePadding`.
+3. **Non-Additive Padding:** Outer horizontal margins use `maxOf(edgePad, cutout)`—never `edgePad + cutout`—keeping 0° and 180° landscape rotations compact and free of double-margin gaps.
+
+## 5.2 Synchronized Two-Tier Upper Header (`MiesRibbon` ↔ Menu Header)
+
+Both panes share identical vertical tracks from `safePadding.topInset`:
+- **Tier 1 (`48.dp` height on `colors.background` + `1.dp` bottom divider):**
+  - **Application Menu:** `[26.dp Logo]` · **`iGet Download Manager`** (`15.sp` Bold) · **`v1.0.0`** (`11.5.sp` SemiBold in `colors.accent`).
+  - **Ribbon:** Hamburger trigger (`< 840.dp` only) + Tabs (`Download`, `Queue`, `View` with `30.dp × 2.dp` active bottom accent bar) + `Pin` + `Collapse/Expand`.
+- **Tier 2 (`48.dp` height on `colors.surface` + `1.dp` bottom divider, synchronized `AnimatedVisibility`):**
+  - **Application Menu:** **`Options:`** (`گزینه‌ها:` in Persian).
+  - **Ribbon:** Single non-wrapping command strip supporting **Icon-Only**, **Icon + Label**, and **Label-Only** via `MiesAdaptiveActionButton` (`36.dp` button, `18.dp` icon).
+  - **Contextual Highlighting (Queue Tab):** `Start`, `Force Start`, `Pause`, and `Stop` highlight only when all selected items share that exact state.
+
+## 5.3 Application Menu (`MiesApplicationMenu` — `304.dp + startPad`)
+
+Uses `colors.background` canvas and a scrollable single-accordion column (`space2 = 8.dp` spacing and outer padding; `radiusPanel = 9.dp` cards on `surfaceElevated`):
+
+1. **Settings:**
+   - **Download Folder** (`OpenDocumentTree` SAF selector).
+   - **Network Mode** segmented pill: `Any Network` vs `Wi-Fi Only` (`pauseOnMetered`).
+   - **Auto-start queued items** switch (enabled by default).
+   - **Segments** (`1–32`) and **Parallel Slots** (`1–32`) numeric steppers.
+2. **Interface** *(evolved from Appearance)*:
+   - **Language** segmented pill (`English` / `فارسی`, when `ENABLE_LANGUAGE_SWITCHER == 1`).
+   - **Theme** segmented pill (`System` / `Light` / `Dark`).
+   - **Accent Color** (8 circular `26.dp` swatches).
+   - Layout & Ribbon toggles: `Show Ribbon`, `Expand Ribbon Bar`, `Auto-hide Ribbon`, `Show Status Bar`, `Show Button Labels`, `Show Button Icons`.
+3. **Scheduler:** Master switch + `Start Time` / `End Time` steppers (`HH:mm`).
+4. **Speed Limiter:** Master switch + `Download` and `Upload` cap steppers (`KB/s` / `MB/s`).
+5. **Speed Monitor:** Live `0.5s`-sampled **8-second moving average** dual-series chart (`30s` / `60` slots) plotting **Download** (`chartSystemGreen`, `50%` fill) and **Upload** (`chartAppBlue`, `50%` fill) with live average readout and adaptive peak scale.
+6. *(Optional Build-Flagged)* **Resource Usage:** Hidden by default (`AppBuildFeatures.ENABLE_RESOURCE_USAGE = 0`); when set to `1`, renders the 6-panel CPU/GPU/RAM/Network/Storage/Battery monitor (`500ms` background sampling).
+
+## 5.4 Synchronized Bottom Bar (`MiesStatusBar` ↔ Menu Footer)
+
+Both panes terminate at `safePadding.bottomInset` with a `1.dp` top divider and `50.dp` (`statusBarMinHeight`) row on `colors.background`:
+- **Menu Footer:**
+  - **Leading (2 lines):** Line 1 `Developed by ` (`textSecondary`) + underlined clickable **`Hoorband Studio`** (`colors.accent`, opens `https://hoorband.com`); Line 2 `© 2026 All rights reserved.` (`10.sp`, `textTertiary`).
+  - **Trailing:** Adaptive **`Exit`** button (`MiesAdaptiveActionButton`, `36.dp` height, `surfaceBackground = true`), dynamically honoring `Show Button Labels` and `Show Button Icons`.
+- **Workspace Status Bar (`MiesStatusBar`, toggleable via `Show Status Bar`):**
+  - **Leading (2 lines):** Active/Total/Selected count + BiDi-locked (`LayoutDirection.Ltr`) `[dlSpeed] ↓ • ↑ [ulSpeed]`.
+  - **Trailing (2 lines, end-aligned):** `Sched: HH:mm–HH:mm` (or `No schedule`) + `Limit: ↓X · ↑Y` (or `Unlimited`).
+
+## 5.5 Workspace (`DownloadWorkspace` & `DownloadItemRow`)
+
+Occupies `Modifier.weight(1f)` inside an `8.dp`-margined `radiusPanel` (`9.dp`) container:
+- Header shows `Downloads` (or `<N> Selected` + `Select All`/`Clear`), optional Search bar, fallback Menu/Expand triggers when Ribbon is hidden, and 5 equal-width status filter pills (`All`, `Active`, `Paused`, `Completed`, `Failed`).
+- Supports **List** (`LazyColumn` with drag-and-drop reordering and edge auto-scroll) and **Grid** (`LazyVerticalGrid`) modes, tap/long-press/right-click context menus, and deterministic Back-button unwinding.
+
+## 5.6 Dialogs (`DownloadDialogsHost`)
+
+All dialogs use `MiesDialog` (`9.dp` radius, `1.dp` border, `surfaceElevated`, non-blur scrim):
+- **Add Downloads:** Multi-line URL/magnet/torrent input, `Paste`, `.torrent` file picker (`OpenDocument`), text-list import, segment selector, and **Staged Torrent / Magnet Contents** tree (`Select All`, `Select None`, `Invert`, live magnet metadata/tracker prefetch with retry).
+- **Download Details:** Metadata summary, trackers, live prefetch for magnet links, and editable per-file BitTorrent priority checkboxes.
+- **Set Location / Edit Trackers / Delete + Files / Export Queue List** (`.txt` / `.json`).
+
+---
+
+# 6. PERSISTENCE, TRANSFER ENGINES & RELIABILITY CONTRACT
+
+- **Persistence (`Room` — `iget.db`):** Stores `DownloadTaskEntity`, `DownloadSegmentEntity`, `TorrentFileEntity`, and `AppSettingsEntity`. Segment and torrent-file snapshot writes execute inside guarded `@Transaction` checks (`getTask(taskId) != null`) to eliminate `SQLiteConstraintException` races on concurrent deletion.
+- **HTTP/HTTPS (`HttpDownloadRunner`):** `HEAD` + `Range` probing, positional `FileChannel` multi-segment writes with dynamic connection work-stealing (`>= 256 KB`), and sanitized final filenames before promotion.
+- **BitTorrent & Magnet (`TorrentEngine` via `libtorrent4j`):** DHT, LSD, UPnP/NAT-PMP, uTP, `.resume` persistence, live metadata prefetch, selective file priorities, `forceRecheck()`, tracker replacement, and seeding control; all native JNI callbacks are wrapped in `runCatching`.
+- **Visible `.nomedia` Staging & Storage:** Active transfers write inside a visible temporary staging folder containing `.nomedia` inside the chosen download directory so users can see progress in file managers without polluting Android MediaStore galleries.
+- **Foreground Service & Bounded I/O:** `DownloadForegroundService` (`dataSync`, `targetSdk = 36`) always satisfies `startForeground(...)` prior to `stopForeground` / `stopSelf` (preventing Android 12+ `ForegroundServiceDidNotStartInTimeException` on fast completions) and binds a `CoroutineExceptionHandler`. URI reads are chunk-bounded (`16 MB` max for `.torrent` parsing, `2 MB` max for list imports) to prevent OOM.
 
 ---
 
 # 7. IMPLEMENTATION CHECKLIST FOR FUTURE UPDATES
 
-When adding features to **iGet** or sibling **Hoorband Studio** apps:
-1. Reference `MiesTheme.colors`, `MiesTheme.typography`, `MiesTheme.strings`, and `MiesDimens`—never hardcode colors, radii, or user-facing strings.
-2. Verify both **Granite (Light)** and **Deep Granite (Dark)** themes with **Muted Blue** and alternate accents.
-3. Test both **English (LTR)** and **Persian (RTL with `Vazirmatn`)**, checking BiDi numeric segments and `ENABLE_LANGUAGE_SWITCHER = 0` builds.
-4. Confirm compact (`< 840dp`) and tablet (`>= 840dp`) layouts, `Auto-hide` vs `Pinned` ribbon states, and safe-area insets.
-5. Ensure zero placeholder UI: every new control must connect to real `ViewModel`, `Room`, and engine behavior.
+1. Consume `MiesTheme.colors`, `MiesTheme.typography`, `MiesTheme.strings`, and `MiesDimens`—never hardcode colors, radii, or user-facing strings.
+2. Preserve the **`8.dp` outer margin + `9.dp` corner radius + `48.dp / 48.dp / 50.dp` grid alignment** between the Menu and Workspace panes.
+3. Keep pane-scoped cutout insets (`menuSafePadding` / `shellSafePadding`) and non-additive `maxOf(edge, cutout)` margins; never apply rounded-corner offsets horizontally.
+4. Verify **Granite (Light)** and **Deep Granite (Dark)**, **English (LTR)** and **Persian (`RTL` + `Vazirmatn`)**, and all three button presentation modes (**Icon-Only**, **Icon + Label**, **Label-Only**).
+5. Ensure zero dead-end UI or mock data; keep all I/O, picker launches, and native callbacks defensively bounded and error-guarded.

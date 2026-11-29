@@ -53,6 +53,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -558,6 +559,8 @@ fun MiesTextField(
   maxLines: Int = if (singleLine) 1 else 6,
   leadingIcon: ImageVector? = null,
   trailingContent: (@Composable RowScope.() -> Unit)? = null,
+  visualTransformation: VisualTransformation = VisualTransformation.None,
+  keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
   testTag: String? = null,
 ) {
   val colors = MiesTheme.colors
@@ -617,6 +620,8 @@ fun MiesTextField(
           singleLine = singleLine,
           minLines = minLines,
           maxLines = maxLines,
+          keyboardOptions = keyboardOptions,
+          visualTransformation = visualTransformation,
           textStyle = MiesTheme.typography.body.copy(color = colors.textPrimary),
           cursorBrush = SolidColor(colors.accent),
           modifier =

@@ -61,6 +61,7 @@ import com.example.ui.model.DownloadStatus
 import com.example.ui.model.StagedTorrentPreviewUi
 import com.example.ui.model.TorrentFileUi
 import com.example.ui.model.downloadStatusLabel
+import com.example.ui.model.localizeStatusNote
 import com.example.ui.theme.MiesDimens
 import com.example.ui.theme.MiesTheme
 import kotlin.math.roundToInt
@@ -1047,8 +1048,9 @@ private fun ItemDetailsDialog(
         DetailInfoRow(strings.hostLabel, item.sourceHost)
         DetailInfoRow(strings.savePathLabel, item.savePath)
         DetailInfoRow(strings.sourceLabel, item.sourceUrl)
-        if (item.statusNote != null) {
-          DetailInfoRow(strings.noteLabel, item.statusNote)
+        val localizedNote = strings.localizeStatusNote(item.statusNote)
+        if (localizedNote != null) {
+          DetailInfoRow(strings.noteLabel, localizedNote)
         }
         if (isTorrentOrMagnet) {
           DetailInfoRow(

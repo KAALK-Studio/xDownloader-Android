@@ -223,6 +223,36 @@ data class MiesStrings(
   val queuedTorrentsHeader: String,
   val waitingMeteredNote: String,
   val waitingSchedulerNote: String,
+  // Interactive HTTP Auth & Security Prompts
+  val httpAuthTitle: String,
+  val httpProxyAuthTitle: String,
+  val httpAuthSubtitleFormat: String,
+  val httpRealmPrefix: String,
+  val httpUsernameLabel: String,
+  val httpUsernamePlaceholder: String,
+  val httpPasswordLabel: String,
+  val httpPasswordPlaceholder: String,
+  val httpAuthWrongCredentials: String,
+  val httpSignInDownload: String,
+  val showPasswordDesc: String,
+  val hidePasswordDesc: String,
+  val unsafeRedirectTitle: String,
+  val unsafeRedirectSubtitle: String,
+  val unsafeRedirectDescription: String,
+  val unsafeRedirectFromLabel: String,
+  val unsafeRedirectToLabel: String,
+  val untrustedSslTitle: String,
+  val untrustedSslSubtitle: String,
+  val untrustedSslDescription: String,
+  val sslReasonLabel: String,
+  val sslIssuerLabel: String,
+  val sslFingerprintLabel: String,
+  val continueAnyway: String,
+  val waitingAuthNote: String,
+  val waitingSslNote: String,
+  val waitingRedirectNote: String,
+  val fileNotFound404Note: String,
+  val fileNotFound410Note: String,
 )
 
 val EnglishStrings =
@@ -418,6 +448,37 @@ val EnglishStrings =
     queuedTorrentsHeader = "Torrent / Magnet Contents",
     waitingMeteredNote = "Waiting for Wi-Fi",
     waitingSchedulerNote = "Waiting for scheduler window",
+    httpAuthTitle = "Server Sign-In Required",
+    httpProxyAuthTitle = "Proxy Sign-In Required",
+    httpAuthSubtitleFormat = "Enter credentials for %s to continue downloading",
+    httpRealmPrefix = "Realm",
+    httpUsernameLabel = "Username",
+    httpUsernamePlaceholder = "Enter username",
+    httpPasswordLabel = "Password",
+    httpPasswordPlaceholder = "Enter password",
+    httpAuthWrongCredentials = "Incorrect username or password. Please try again.",
+    httpSignInDownload = "Sign In & Download",
+    showPasswordDesc = "Show password",
+    hidePasswordDesc = "Hide password",
+    unsafeRedirectTitle = "Insecure Redirect Warning",
+    unsafeRedirectSubtitle = "HTTPS → HTTP downgrade detected",
+    unsafeRedirectDescription =
+      "This download is redirecting you from an encrypted HTTPS connection to an unencrypted HTTP path. Do you want to continue anyway?",
+    unsafeRedirectFromLabel = "From",
+    unsafeRedirectToLabel = "To",
+    untrustedSslTitle = "Certificate Verification Warning",
+    untrustedSslSubtitle = "Could not verify server certificate",
+    untrustedSslDescription =
+      "This server's SSL/TLS certificate could not be verified automatically. Continue only if you trust this source.",
+    sslReasonLabel = "Issue",
+    sslIssuerLabel = "Issuer",
+    sslFingerprintLabel = "SHA-256",
+    continueAnyway = "Continue Anyway",
+    waitingAuthNote = "Sign-in required",
+    waitingSslNote = "Certificate approval needed",
+    waitingRedirectNote = "Redirect approval needed",
+    fileNotFound404Note = "File not found on server (HTTP 404)",
+    fileNotFound410Note = "File no longer available on server (HTTP 410)",
   )
 
 val PersianStrings =
@@ -613,6 +674,37 @@ val PersianStrings =
     queuedTorrentsHeader = "محتوای تورنت / مگنت",
     waitingMeteredNote = "در انتظار Wi-Fi غیرحجمی",
     waitingSchedulerNote = "در انتظار بازه زمانی زمان‌بند",
+    httpAuthTitle = "نیاز به نام کاربری و رمز عبور",
+    httpProxyAuthTitle = "احراز هویت پراکسی",
+    httpAuthSubtitleFormat = "برای ادامه دانلود، اطلاعات ورود سرور %s را وارد کنید",
+    httpRealmPrefix = "بخش",
+    httpUsernameLabel = "نام کاربری",
+    httpUsernamePlaceholder = "نام کاربری را وارد کنید",
+    httpPasswordLabel = "رمز عبور",
+    httpPasswordPlaceholder = "رمز عبور را وارد کنید",
+    httpAuthWrongCredentials = "نام کاربری یا رمز عبور نادرست است. دوباره تلاش کنید.",
+    httpSignInDownload = "ورود و ادامه دانلود",
+    showPasswordDesc = "نمایش رمز عبور",
+    hidePasswordDesc = "مخفی کردن رمز عبور",
+    unsafeRedirectTitle = "هشدار هدایت به مسیر ناامن",
+    unsafeRedirectSubtitle = "تغییر مسیر از HTTPS به HTTP شناسایی شد",
+    unsafeRedirectDescription =
+      "این سایت در حال هدایت دانلود از مسیر امن HTTPS به یک مسیر غیررمزنگاری‌شده (HTTP) است. آیا مایلید دانلود ادامه پیدا کند؟",
+    unsafeRedirectFromLabel = "مبدأ",
+    unsafeRedirectToLabel = "مقصد ناامن",
+    untrustedSslTitle = "هشدار گواهی امنیتی (SSL)",
+    untrustedSslSubtitle = "اعتبار گواهی سرور تایید نشد",
+    untrustedSslDescription =
+      "گواهی امنیتی این سرور به صورت خودکار قابل تایید نیست. تنها در صورتی که به این منبع اطمینان دارید ادامه دهید.",
+    sslReasonLabel = "علت",
+    sslIssuerLabel = "صادرکننده",
+    sslFingerprintLabel = "اثر انگشت SHA-256",
+    continueAnyway = "ادامه به هر حال",
+    waitingAuthNote = "نیاز به ورود نام کاربری و رمز عبور",
+    waitingSslNote = "در انتظار تایید گواهی امنیتی",
+    waitingRedirectNote = "در انتظار تایید تغییر مسیر ناامن",
+    fileNotFound404Note = "فایل در سرور وجود ندارد (خطای ۴۰۴)",
+    fileNotFound410Note = "فایل از سرور حذف شده است (خطای ۴۱۰)",
   )
 
 fun MiesStrings.ribbonTabLabel(tab: RibbonTab): String =
@@ -688,6 +780,11 @@ fun MiesStrings.localizeStatusNote(note: String?): String? =
     "Paused on metered network" -> waitingMeteredNote
     "Waiting for scheduler",
     "Outside scheduler window" -> waitingSchedulerNote
+    "Waiting for server sign-in" -> waitingAuthNote
+    "Waiting for certificate confirmation" -> waitingSslNote
+    "Waiting for redirect confirmation" -> waitingRedirectNote
+    "File not found on server (HTTP 404)" -> fileNotFound404Note
+    "File not found on server (HTTP 410)" -> fileNotFound410Note
     else -> note
   }
 

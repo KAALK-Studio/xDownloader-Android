@@ -42,6 +42,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.example.ui.DownloadManagerViewModel
 import com.example.ui.components.rememberMiesDisplaySafePadding
 import com.example.ui.dialogs.DownloadDialogsHost
+import com.example.ui.dialogs.HttpPromptDialogHost
 import com.example.ui.model.ActiveDialog
 import com.example.ui.model.AppBuildFeatures
 import com.example.ui.model.DownloadSourceType
@@ -146,7 +147,8 @@ fun MiesDownloadManagerScreen(
   }
 
   val shouldHandleBack =
-    state.activeDialog != ActiveDialog.NONE ||
+    state.activeHttpPrompt != null ||
+      state.activeDialog != ActiveDialog.NONE ||
       drawerState.isOpen ||
       state.searchActive ||
       state.selectedIds.isNotEmpty() ||
@@ -154,6 +156,8 @@ fun MiesDownloadManagerScreen(
 
   BackHandler(enabled = shouldHandleBack) {
     when {
+      state.activeHttpPrompt != null ->
+        state.activeHttpPrompt?.let { viewModel.dismissHttpPrompt(it.taskId) }
       state.activeDialog != ActiveDialog.NONE -> viewModel.dismissDialog()
       drawerState.isOpen -> scope.launch { drawerState.close() }
       state.searchActive -> viewModel.toggleSearch()
@@ -417,6 +421,14 @@ fun MiesDownloadManagerScreen(
       onSelectAllTorrentFiles = viewModel::selectAllTorrentFiles,
       onSelectNoTorrentFiles = viewModel::selectNoTorrentFiles,
       onInvertTorrentFiles = viewModel::invertTorrentFiles,
+    )
+
+    HttpPromptDialogHost(
+      prompt = state.activeHttpPrompt,
+      showIcons = !state.showButtonLabels || state.showButtonIcons,
+      onSubmitAuth = viewModel::submitHttpAuth,
+      onApproveSecurity = viewModel::approveHttpSecurityPrompt,
+      onDismissPrompt = viewModel::dismissHttpPrompt,
     )
   }
 }

@@ -16,12 +16,14 @@ import com.example.data.formatTransferRate
 import com.example.ui.model.DownloadItemUi
 import com.example.ui.model.DownloadSourceType
 import com.example.ui.model.DownloadStatus
+import com.example.ui.model.PendingHttpPrompt
 import com.example.ui.model.SpeedMonitorHistory
 import com.example.ui.model.SpeedSamplePoint
 import com.example.ui.model.SpeedUnit
 import com.example.ui.model.TorrentFileUi
 import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -70,6 +72,10 @@ class DownloadEngine private constructor(private val appContext: Context) {
 
   private val httpRateLimiter = TokenBucketRateLimiter()
   private val liveMetricsMap = ConcurrentHashMap<String, LiveTransferMetrics>()
+  private val httpOverrides = ConcurrentHashMap<String, HttpTaskOverrides>()
+
+  private val _pendingHttpPrompts = MutableStateFlow<List<PendingHttpPrompt>>(emptyList())
+  val pendingHttpPrompts: StateFlow<List<PendingHttpPrompt>> = _pendingHttpPrompts.asStateFlow()
 
   private val _speedSnapshot = MutableStateFlow(GlobalSpeedSnapshot())
   val speedSnapshot: StateFlow<GlobalSpeedSnapshot> = _speedSnapshot.asStateFlow()
@@ -111,6 +117,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
       context = appContext,
       repository = repository,
       rateLimiter = httpRateLimiter,
+      overridesProvider = { taskId -> httpOverrides[taskId] ?: HttpTaskOverrides() },
       onTaskProgress = { taskId, downloaded, total, speedBps, note ->
         liveMetricsMap[taskId] =
           LiveTransferMetrics(
@@ -123,6 +130,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
       },
       onTaskCompleted = { taskId, totalBytes, exportedUri ->
         liveMetricsMap.remove(taskId)
+        removePendingPrompt(taskId)
         val task = repository.getTask(taskId) ?: return@HttpDownloadRunner
         val exports =
           if (exportedUri != null) (StringListJson.decode(task.exportedUrisJson) + exportedUri).distinct()
@@ -142,6 +150,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
       },
       onTaskFailed = { taskId, errorMessage ->
         liveMetricsMap.remove(taskId)
+        removePendingPrompt(taskId)
         repository.updateTaskStatus(
           id = taskId,
           status = DownloadStatus.FAILED,
@@ -151,8 +160,29 @@ class DownloadEngine private constructor(private val appContext: Context) {
         )
         scheduleReconcile()
       },
+      onPromptRequired = { prompt ->
+        liveMetricsMap.remove(prompt.taskId)
+        val note =
+          when (prompt) {
+            is PendingHttpPrompt.AuthRequired -> "Waiting for server sign-in"
+            is PendingHttpPrompt.UntrustedSsl -> "Waiting for certificate confirmation"
+            is PendingHttpPrompt.InsecureRedirect -> "Waiting for redirect confirmation"
+          }
+        repository.updateTaskStatus(
+          id = prompt.taskId,
+          status = DownloadStatus.PAUSED,
+          seeding = false,
+          forced = false,
+          note = note,
+        )
+        _pendingHttpPrompts.update { current ->
+          current.filterNot { it.taskId == prompt.taskId } + prompt
+        }
+        scheduleReconcile()
+      },
       onHandoffToTorrent = { taskId, torrentBytes, fileName ->
         liveMetricsMap.remove(taskId)
+        removePendingPrompt(taskId)
         val current = repository.getTask(taskId) ?: return@HttpDownloadRunner
         val localTorrent = DownloadStorageHelper.torrentFileForTask(appContext, taskId)
         runCatching {
@@ -297,6 +327,40 @@ class DownloadEngine private constructor(private val appContext: Context) {
 
   fun scheduleReconcile() {
     scope.launch { reconcileQueueNow() }
+  }
+
+  private fun removePendingPrompt(taskId: String) {
+    _pendingHttpPrompts.update { list -> list.filterNot { it.taskId == taskId } }
+  }
+
+  suspend fun submitHttpAuth(taskId: String, username: String, password: String) {
+    val prompt = _pendingHttpPrompts.value.firstOrNull { it.taskId == taskId }
+    val prev = httpOverrides[taskId] ?: HttpTaskOverrides()
+    httpOverrides[taskId] = prev.copy(username = username, password = password)
+    removePendingPrompt(taskId)
+    startTask(taskId, forceStart = prompt?.wasForceStarted == true)
+  }
+
+  suspend fun approveHttpSecurityPrompt(taskId: String) {
+    val prompt = _pendingHttpPrompts.value.firstOrNull { it.taskId == taskId }
+    val prev = httpOverrides[taskId] ?: HttpTaskOverrides()
+    when (prompt) {
+      is PendingHttpPrompt.UntrustedSsl ->
+        httpOverrides[taskId] =
+          prev.copy(
+            approvedCertHost = prompt.host,
+            approvedCertSha256 = prompt.certSha256,
+          )
+      is PendingHttpPrompt.InsecureRedirect ->
+        httpOverrides[taskId] = prev.copy(allowInsecureRedirect = true)
+      else -> Unit
+    }
+    removePendingPrompt(taskId)
+    startTask(taskId, forceStart = prompt?.wasForceStarted == true)
+  }
+
+  fun dismissHttpPrompt(taskId: String) {
+    removePendingPrompt(taskId)
   }
 
   suspend fun applySettings(settings: AppSettingsEntity) {
@@ -499,6 +563,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
   suspend fun pauseTask(taskId: String) {
     val task = repository.getTask(taskId) ?: return
     liveMetricsMap.remove(taskId)
+    removePendingPrompt(taskId)
     if (task.sourceType == DownloadSourceType.HTTP) {
       httpRunner.cancel(taskId)
     } else {
@@ -519,6 +584,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
   suspend fun stopTask(taskId: String) {
     val task = repository.getTask(taskId) ?: return
     liveMetricsMap.remove(taskId)
+    removePendingPrompt(taskId)
     if (task.sourceType == DownloadSourceType.HTTP) {
       httpRunner.cancel(taskId)
     } else {
@@ -683,6 +749,8 @@ class DownloadEngine private constructor(private val appContext: Context) {
   suspend fun removeTasks(targetIds: Set<String>, deleteFiles: Boolean) {
     targetIds.forEach { id ->
       liveMetricsMap.remove(id)
+      removePendingPrompt(id)
+      httpOverrides.remove(id)
       val task = repository.getTask(id) ?: return@forEach
       if (task.sourceType == DownloadSourceType.HTTP) {
         httpRunner.cancel(id)
