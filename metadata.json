@@ -1,6 +1,6 @@
 {
-  "name": "iGet",
-  "description": "iGet download manager by Hoorband Studio with multi-segment HTTP/HTTPS and BitTorrent/Magnet support.",
+  "name": "xDownloader",
+  "description": "xDownloader download manager by Hoorband with multi-segment HTTP/HTTPS and BitTorrent/Magnet support.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

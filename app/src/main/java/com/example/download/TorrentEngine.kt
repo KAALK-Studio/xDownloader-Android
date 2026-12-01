@@ -197,6 +197,9 @@ class TorrentEngine(
   }
 
   fun stopSession() {
+    previewFetchThreads.values.forEach { runCatching { it.interrupt() } }
+    previewFetchThreads.clear()
+    addingTaskIds.clear()
     synchronized(startedLock) {
       if (!sessionStarted) return
       runCatching {

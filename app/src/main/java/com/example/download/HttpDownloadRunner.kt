@@ -197,6 +197,19 @@ class HttpDownloadRunner(
     jobHolder.scope.cancel()
   }
 
+  fun cancelAll() {
+    val holders =
+      synchronized(tasksLock) {
+        val copy = runningTasks.values.toList()
+        runningTasks.clear()
+        copy
+      }
+    holders.forEach { holder ->
+      cancelAllCalls(holder)
+      holder.scope.cancel()
+    }
+  }
+
   private fun cancelAllCalls(holder: RunningHttpJob) {
     runCatching { holder.probeCall?.cancel() }
     holder.probeCall = null

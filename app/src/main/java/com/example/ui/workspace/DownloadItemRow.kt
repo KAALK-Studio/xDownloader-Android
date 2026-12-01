@@ -324,7 +324,7 @@ fun DownloadListRow(
             when {
               item.status == DownloadStatus.COMPLETED && item.isSeeding -> MiesIcons.Stop
               item.status == DownloadStatus.COMPLETED -> MiesIcons.Play
-              item.status == DownloadStatus.DOWNLOADING -> MiesIcons.Pause
+              item.status == DownloadStatus.DOWNLOADING -> MiesIcons.Stop
               item.status == DownloadStatus.FAILED -> MiesIcons.Refresh
               else -> MiesIcons.Play
             },
@@ -333,7 +333,7 @@ fun DownloadListRow(
               item.status == DownloadStatus.COMPLETED && item.isSeeding ->
                 "${strings.stopSeeding} ${item.fileName}"
               item.status == DownloadStatus.COMPLETED -> "${strings.startSeeding} ${item.fileName}"
-              item.status == DownloadStatus.DOWNLOADING -> "${strings.pause} ${item.fileName}"
+              item.status == DownloadStatus.DOWNLOADING -> "${strings.stop} ${item.fileName}"
               item.status == DownloadStatus.FAILED -> "${strings.retry} ${item.fileName}"
               else -> "${strings.start} ${item.fileName}"
             },
@@ -346,7 +346,7 @@ fun DownloadListRow(
           onClick = {
             when {
               item.status == DownloadStatus.COMPLETED && item.isSeeding -> onStopItem()
-              item.status == DownloadStatus.DOWNLOADING -> onPauseItem()
+              item.status == DownloadStatus.DOWNLOADING -> onStopItem()
               else -> onToggleStatus()
             }
           },
@@ -538,7 +538,7 @@ fun DownloadGridCard(
             when {
               item.status == DownloadStatus.COMPLETED && item.isSeeding -> MiesIcons.Stop
               item.status == DownloadStatus.COMPLETED -> MiesIcons.Play
-              item.status == DownloadStatus.DOWNLOADING -> MiesIcons.Pause
+              item.status == DownloadStatus.DOWNLOADING -> MiesIcons.Stop
               item.status == DownloadStatus.FAILED -> MiesIcons.Refresh
               else -> MiesIcons.Play
             },
@@ -546,13 +546,13 @@ fun DownloadGridCard(
             when {
               item.status == DownloadStatus.COMPLETED && item.isSeeding -> strings.stopSeeding
               item.status == DownloadStatus.COMPLETED -> strings.startSeeding
-              item.status == DownloadStatus.DOWNLOADING -> strings.pause
+              item.status == DownloadStatus.DOWNLOADING -> strings.stop
               else -> strings.start
             },
           onClick = {
             when {
               item.status == DownloadStatus.COMPLETED && item.isSeeding -> onStopItem()
-              item.status == DownloadStatus.DOWNLOADING -> onPauseItem()
+              item.status == DownloadStatus.DOWNLOADING -> onStopItem()
               else -> onToggleStatus()
             }
           },

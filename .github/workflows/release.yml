@@ -3,8 +3,7 @@ name: Android Multi-ABI Release
 on:
   push:
     branches:
-      - main
-      - master
+      - "**"
     tags:
       - "v*"
   workflow_dispatch:
@@ -32,103 +31,149 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Accept Android SDK licenses
+      - name: Set up Android SDK (API 36.1)
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools platforms;android-36.1 build-tools;36.0.0"
+
+      - name: Accept remaining Android SDK licenses
         shell: bash
         run: |
-          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)
+            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
           fi
-          set +o pipefail
-          yes | "$SDKMANAGER" --licenses > /dev/null
+          if [ -n "$SDKMANAGER" ] && [ -x "$SDKMANAGER" ]; then
+            set +o pipefail
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          fi
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
       - name: Set up Gradle 9.3.1
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "9.3.1"
 
+      - name: Verify Gradle toolchain
+        run: gradle --version
+
       - name: Configure Release Signing Keystore
+        shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          rm -f my-upload-key.jks
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            if [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
+              echo "::error::KEYSTORE_BASE64 is set, but STORE_PASSWORD or KEY_PASSWORD secret is missing."
+              exit 1
+            fi
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > my-upload-key.jks
+            if [ ! -s my-upload-key.jks ]; then
+              echo "::error::Decoded my-upload-key.jks is empty. Check KEYSTORE_BASE64 secret."
+              exit 1
+            fi
             echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/my-upload-key.jks" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
             echo "Using repository upload keystore from GitHub Secrets."
           else
-            echo "::warning::KEYSTORE_BASE64 secret not set. Generating temporary CI keystore (for Play Store/Cafe Bazaar production, set KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD in GitHub Secrets)."
-            keytool -genkeypair -v \
+            echo "::warning::KEYSTORE_BASE64 secret not set. Generating temporary CI keystore (set KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD in GitHub Secrets for Play Store/Cafe Bazaar production signing)."
+            keytool -genkeypair -noprompt \
               -keystore my-upload-key.jks \
               -storetype PKCS12 \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -alias upload \
               -storepass ci-release-pass \
               -keypass ci-release-pass \
-              -dname "CN=iGet CI, O=Hoorband Studio, C=US"
+              -dname "CN=xDownloader CI, O=Hoorband, C=US"
             echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/my-upload-key.jks" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=ci-release-pass" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=ci-release-pass" >> "$GITHUB_ENV"
           fi
 
       - name: Build Per-ABI & Universal Release APKs
-        run: gradle assembleRelease -PabiSplits=true --no-daemon
+        run: gradle assembleRelease -PabiSplits=true --no-daemon --no-configuration-cache
 
       - name: Build Android App Bundle (.aab)
-        run: gradle bundleRelease -PabiSplits=false --no-daemon
+        run: gradle bundleRelease -PabiSplits=false --no-daemon --no-configuration-cache
 
-      - name: Collect Release Artifacts
+      - name: Collect & Verify Release Artifacts
         id: artifacts
         shell: bash
         run: |
+          rm -rf release-artifacts
           mkdir -p release-artifacts
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${{ github.ref_name }}"
           elif [ -n "${{ github.event.inputs.release_tag }}" ]; then
             TAG="${{ github.event.inputs.release_tag }}"
           else
-            TAG="v1.0-build-${{ github.run_number }}-${GITHUB_SHA::7}"
+            TAG="v1.0.0-build-${{ github.run_number }}-${GITHUB_SHA::7}"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
+          shopt -s nullglob
           for apk in app/build/outputs/apk/release/*.apk; do
             base=$(basename "$apk")
             if [[ "$base" == *"arm64-v8a"* ]]; then
-              cp "$apk" "release-artifacts/iGet-${TAG}-arm64-v8a.apk"
+              cp "$apk" "release-artifacts/xDownloader-${TAG}-arm64-v8a.apk"
             elif [[ "$base" == *"armeabi-v7a"* ]]; then
-              cp "$apk" "release-artifacts/iGet-${TAG}-armeabi-v7a.apk"
+              cp "$apk" "release-artifacts/xDownloader-${TAG}-armeabi-v7a.apk"
             elif [[ "$base" == *"x86_64"* ]]; then
-              cp "$apk" "release-artifacts/iGet-${TAG}-x86_64.apk"
+              cp "$apk" "release-artifacts/xDownloader-${TAG}-x86_64.apk"
             elif [[ "$base" == *"x86"* ]]; then
-              cp "$apk" "release-artifacts/iGet-${TAG}-x86.apk"
+              cp "$apk" "release-artifacts/xDownloader-${TAG}-x86.apk"
             elif [[ "$base" == *"universal"* ]]; then
-              cp "$apk" "release-artifacts/iGet-${TAG}-universal.apk"
+              cp "$apk" "release-artifacts/xDownloader-${TAG}-universal.apk"
             else
               cp "$apk" "release-artifacts/$base"
             fi
           done
 
-          cp app/build/outputs/bundle/release/app-release.aab "release-artifacts/iGet-${TAG}.aab"
+          cp app/build/outputs/bundle/release/app-release.aab "release-artifacts/xDownloader-${TAG}.aab"
+
+          for expected in \
+            "release-artifacts/xDownloader-${TAG}-arm64-v8a.apk" \
+            "release-artifacts/xDownloader-${TAG}-armeabi-v7a.apk" \
+            "release-artifacts/xDownloader-${TAG}-x86_64.apk" \
+            "release-artifacts/xDownloader-${TAG}-x86.apk" \
+            "release-artifacts/xDownloader-${TAG}-universal.apk" \
+            "release-artifacts/xDownloader-${TAG}.aab"; do
+            if [ ! -s "$expected" ]; then
+              echo "::error::Missing expected release artifact: $expected"
+              exit 1
+            fi
+          done
+
           ls -lh release-artifacts
 
       - name: Upload Workflow Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: iget-release-binaries
+          name: xdownloader-release-binaries
           path: release-artifacts/*
+          retention-days: 30
 
       - name: Publish GitHub Release
+        id: gh_release
+        if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.artifacts.outputs.tag }}
-          name: iGet ${{ steps.artifacts.outputs.tag }}
+          name: xDownloader ${{ steps.artifacts.outputs.tag }}
           generate_release_notes: true
           files: release-artifacts/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Report GitHub Release status
+        if: steps.gh_release.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::warning::All APKs and the AAB were built and uploaded to Workflow Artifacts, but publishing a GitHub Release failed. Check repository Settings -> Actions -> General -> Workflow permissions (enable 'Read and write permissions')."

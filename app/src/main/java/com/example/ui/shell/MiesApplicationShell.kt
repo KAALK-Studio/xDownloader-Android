@@ -11,16 +11,25 @@ import androidx.core.content.ContextCompat
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -31,14 +40,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.example.R
 import com.example.ui.DownloadManagerViewModel
 import com.example.ui.components.rememberMiesDisplaySafePadding
 import com.example.ui.dialogs.DownloadDialogsHost
@@ -97,6 +112,10 @@ fun MiesDownloadManagerScreen(
         }
       }
     }
+  }
+
+  LaunchedEffect(Unit) {
+    ensureNotificationPermissionIfNeeded()
   }
 
   var isResourceUiVisible by remember { mutableStateOf(false) }
@@ -172,7 +191,43 @@ fun MiesDownloadManagerScreen(
     language = state.language,
   ) {
     val colors = MiesTheme.colors
+    val strings = MiesTheme.strings
     val safePadding = rememberMiesDisplaySafePadding()
+
+    if (state.isInitialLoading) {
+      Box(
+        modifier = modifier.fillMaxSize().background(colors.background).testTag("splash_loading_view"),
+        contentAlignment = Alignment.Center,
+      ) {
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.Center,
+        ) {
+          Box(
+            modifier =
+              Modifier.size(88.dp)
+                .clip(CircleShape)
+                .background(colors.surfaceElevated)
+                .border(MiesDimens.borderWidth, colors.border, CircleShape),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              painter = painterResource(R.drawable.ic_brand_logo),
+              contentDescription = strings.appName,
+              tint = colors.textPrimary,
+              modifier = Modifier.size(46.dp),
+            )
+          }
+          Spacer(Modifier.height(MiesDimens.space3))
+          Text(
+            text = strings.appName,
+            style = MiesTheme.typography.sectionTitle.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.textPrimary,
+          )
+        }
+      }
+      return@MiesTheme
+    }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize().background(colors.background)) {
       val usePersistentSideMenu = maxWidth >= 840.dp
@@ -220,6 +275,7 @@ fun MiesDownloadManagerScreen(
           onToggleSpeedLimiter = viewModel::toggleSpeedLimiter,
           onUpdateDownloadLimit = viewModel::updateDownloadLimit,
           onUpdateUploadLimit = viewModel::updateUploadLimit,
+          onExitApp = viewModel::exitApp,
         )
       }
 

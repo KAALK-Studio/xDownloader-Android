@@ -1,8 +1,5 @@
 package com.example.ui.shell
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -107,6 +104,7 @@ fun MiesApplicationMenu(
   onToggleSpeedLimiter: (Boolean) -> Unit,
   onUpdateDownloadLimit: (Int?, SpeedUnit?) -> Unit,
   onUpdateUploadLimit: (Int?, SpeedUnit?) -> Unit,
+  onExitApp: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val colors = MiesTheme.colors
@@ -123,8 +121,8 @@ fun MiesApplicationMenu(
             Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
           )
         }
-        val decoded = Uri.decode(uri.lastPathSegment ?: "Downloads/iGet")
-        val readablePath = decoded.substringAfter(':', decoded).ifEmpty { "Downloads/iGet" }
+        val decoded = Uri.decode(uri.lastPathSegment ?: "Downloads/xDownloader")
+        val readablePath = decoded.substringAfter(':', decoded).ifEmpty { "Downloads/xDownloader" }
         onSelectDownloadFolder(readablePath, uri.toString())
       }
     }
@@ -141,7 +139,7 @@ fun MiesApplicationMenu(
   ) {
     val isRibbonExpanded = state.showRibbon && state.ribbonState != RibbonState.COLLAPSED
 
-    // Row 1: Aligned 1:1 with Ribbon Tabs row -> [Logo] iGet Download Manager v1.0.0
+    // Row 1: Aligned 1:1 with Ribbon Tabs row -> [Logo] xDownloader v1.0.0
     val logoShape = RoundedCornerShape(MiesDimens.radiusButton)
     Row(
       modifier =
@@ -857,7 +855,7 @@ fun MiesApplicationMenu(
       }
     }
 
-    // ── BOTTOM BAR: Status-bar-aligned strip with studio link, copyright, & Exit ──
+    // ── BOTTOM BAR: Status-bar-aligned strip with developer, website, email, copyright, & Exit ──
     val showLabels = state.showButtonLabels
     val showIcons = !state.showButtonLabels || state.showButtonIcons
     val footerCaptionStyle =
@@ -913,9 +911,56 @@ fun MiesApplicationMenu(
                     role = Role.Button,
                     interactionSource = remember { MutableInteractionSource() },
                     indication = ripple(color = colors.accent),
-                    onClick = { runCatching { uriHandler.openUri("https://hoorband.com") } },
+                    onClick = { runCatching { uriHandler.openUri(strings.websiteUrl) } },
                   )
                   .padding(horizontal = 2.dp, vertical = 1.dp),
+            )
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Text(
+              text = strings.websiteDisplay,
+              style = footerCaptionStyle.copy(fontSize = 10.sp, textDecoration = TextDecoration.Underline),
+              color = colors.accent,
+              maxLines = 1,
+              modifier =
+                Modifier.testTag("menu_website_link")
+                  .clip(RoundedCornerShape(MiesDimens.radiusSmall))
+                  .clickable(
+                    role = Role.Button,
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = ripple(color = colors.accent),
+                    onClick = { runCatching { uriHandler.openUri(strings.websiteUrl) } },
+                  )
+                  .padding(vertical = 1.dp),
+            )
+            Text(
+              text = "·",
+              style = footerCaptionStyle.copy(fontSize = 10.sp),
+              color = colors.textTertiary,
+            )
+            Text(
+              text = strings.developerEmail,
+              style = footerCaptionStyle.copy(fontSize = 10.sp, textDecoration = TextDecoration.Underline),
+              color = colors.accent,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier =
+                Modifier.testTag("menu_email_link")
+                  .weight(1f, fill = false)
+                  .clip(RoundedCornerShape(MiesDimens.radiusSmall))
+                  .clickable(
+                    role = Role.Button,
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = ripple(color = colors.accent),
+                    onClick = {
+                      runCatching { uriHandler.openUri("mailto:${strings.developerEmail}") }
+                    },
+                  )
+                  .padding(vertical = 1.dp),
             )
           }
           Text(
@@ -935,7 +980,7 @@ fun MiesApplicationMenu(
           contentDescription = strings.exit,
           showLabel = showLabels,
           showIcon = showIcons,
-          onClick = { context.findActivity()?.finishAffinity() },
+          onClick = onExitApp,
           buttonSize = 36.dp,
           iconSize = 18.dp,
           surfaceBackground = true,
@@ -945,13 +990,6 @@ fun MiesApplicationMenu(
     }
   }
 }
-
-private tailrec fun Context.findActivity(): Activity? =
-  when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-  }
 
 @Composable
 private fun AccordionHeaderRow(

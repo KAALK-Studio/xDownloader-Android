@@ -1238,8 +1238,8 @@ private fun ChangeLocationDialog(
             Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
           )
         }
-        val decoded = Uri.decode(uri.lastPathSegment ?: "Downloads/iGet")
-        onUpdatePath(decoded.substringAfter(':', decoded).ifEmpty { "Downloads/iGet" }, uri.toString())
+        val decoded = Uri.decode(uri.lastPathSegment ?: "Downloads/xDownloader")
+        onUpdatePath(decoded.substringAfter(':', decoded).ifEmpty { "Downloads/xDownloader" }, uri.toString())
       }
     }
 
@@ -1257,7 +1257,7 @@ private fun ChangeLocationDialog(
         value = pathDraft,
         onValueChange = { onUpdatePath(it, null) },
         label = strings.folderPathLabel,
-        placeholder = "Downloads/iGet",
+        placeholder = "Downloads/xDownloader",
         leadingIcon = MiesIcons.Folder,
         testTag = "change_location_field",
       )
@@ -1377,7 +1377,7 @@ private fun ExportListDialog(
         icon = if (showIcons) MiesIcons.Export else null,
         onClick = {
           if (exportPreview.isNotEmpty()) {
-            exportFileLauncher.launch("iget-queue.txt")
+            exportFileLauncher.launch("xdownloader-queue.txt")
           } else {
             onDismiss()
           }

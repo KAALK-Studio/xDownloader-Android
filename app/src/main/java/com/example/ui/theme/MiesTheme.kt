@@ -1,6 +1,8 @@
 package com.example.ui.theme
 
 import android.app.Activity
+import android.app.UiModeManager
+import android.content.Context
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -14,6 +16,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
@@ -175,6 +178,18 @@ fun MiesTheme(
 
   val view = LocalView.current
   if (!view.isInEditMode) {
+    LaunchedEffect(themeMode, view) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val uim = view.context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        val targetNightMode =
+          when (themeMode) {
+            MiesThemeMode.SYSTEM -> UiModeManager.MODE_NIGHT_AUTO
+            MiesThemeMode.LIGHT -> UiModeManager.MODE_NIGHT_NO
+            MiesThemeMode.DARK -> UiModeManager.MODE_NIGHT_YES
+          }
+        runCatching { uim?.setApplicationNightMode(targetNightMode) }
+      }
+    }
     SideEffect {
       val window = (view.context as? Activity)?.window
       if (window != null) {

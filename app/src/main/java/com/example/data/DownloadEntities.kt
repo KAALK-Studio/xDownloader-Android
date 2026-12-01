@@ -115,7 +115,7 @@ data class AppSettingsEntity(
   val sortOption: SortOption = SortOption.DATE_ADDED,
   val layoutMode: LayoutMode = LayoutMode.LIST,
   val queueOrder: QueueOrderOption = QueueOrderOption.ORDER_ADDED,
-  val defaultDownloadFolder: String = "Downloads/iGet",
+  val defaultDownloadFolder: String = "Downloads/xDownloader",
   val defaultDownloadTreeUri: String? = null,
   val maxConcurrent: Int = 3,
   val defaultSegments: Int = 8,

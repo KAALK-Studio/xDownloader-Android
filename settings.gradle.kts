@@ -26,6 +26,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "iGet"
+rootProject.name = "xDownloader"
 
 include(":app")

@@ -192,6 +192,7 @@ data class SpeedMonitorHistory(
 
 @Immutable
 data class DownloadManagerUiState(
+  val isInitialLoading: Boolean = true,
   val themeMode: MiesThemeMode = MiesThemeMode.DARK,
   val accent: MiesAccent = MiesAccent.MUTED_BLUE,
   val language: AppLanguage = AppLanguage.ENGLISH,
@@ -210,7 +211,7 @@ data class DownloadManagerUiState(
   val searchQuery: String = "",
   val queueOrder: QueueOrderOption = QueueOrderOption.ORDER_ADDED,
   // Transfer & Storage settings
-  val defaultDownloadFolder: String = "Downloads/iGet",
+  val defaultDownloadFolder: String = "Downloads/xDownloader",
   val defaultDownloadTreeUri: String? = null,
   val maxConcurrent: Int = 3,
   val defaultSegments: Int = 8,
@@ -238,7 +239,7 @@ data class DownloadManagerUiState(
   val fetchingDetailsItemId: String? = null,
   val detailsMetadataError: String? = null,
   val changeLocationTargetIds: Set<String> = emptySet(),
-  val changeLocationDraft: String = "Downloads/iGet",
+  val changeLocationDraft: String = "Downloads/xDownloader",
   val changeLocationTreeUriDraft: String? = null,
   val editTrackersItemId: String? = null,
   val editTrackersDraft: String = "",

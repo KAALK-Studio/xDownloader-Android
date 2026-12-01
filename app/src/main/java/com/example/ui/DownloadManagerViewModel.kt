@@ -87,6 +87,7 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
 
         _uiState.update { prev ->
           prev.copy(
+            isInitialLoading = false,
             themeMode = settings.themeMode,
             accent = settings.accent,
             language = settings.language,
@@ -309,7 +310,7 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
   }
 
   fun setDefaultDownloadFolder(path: String, treeUri: String? = null) {
-    val clean = path.trim().ifEmpty { "Downloads/iGet" }
+    val clean = path.trim().ifEmpty { "Downloads/xDownloader" }
     _uiState.update { it.copy(defaultDownloadFolder = clean, defaultDownloadTreeUri = treeUri) }
     persistSettings { it.copy(defaultDownloadFolder = clean, defaultDownloadTreeUri = treeUri) }
   }
@@ -500,7 +501,7 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
     val item = _uiState.value.items.firstOrNull { it.id == id } ?: return
     viewModelScope.launch(vmExceptionHandler) {
       when (item.status) {
-        DownloadStatus.DOWNLOADING -> engine.pauseTask(id)
+        DownloadStatus.DOWNLOADING -> engine.stopTask(id)
         DownloadStatus.PAUSED,
         DownloadStatus.STOPPED,
         DownloadStatus.QUEUED,
@@ -519,6 +520,10 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
 
   fun stopIdUi(id: String) {
     viewModelScope.launch(vmExceptionHandler) { engine.stopTask(id) }
+  }
+
+  fun exitApp() {
+    engine.requestExit()
   }
 
   fun startSelectedUi(forceStart: Boolean = false) {

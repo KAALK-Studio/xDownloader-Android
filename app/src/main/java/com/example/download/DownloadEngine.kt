@@ -1,5 +1,6 @@
 package com.example.download
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -22,21 +23,25 @@ import com.example.ui.model.SpeedSamplePoint
 import com.example.ui.model.SpeedUnit
 import com.example.ui.model.TorrentFileUi
 import java.util.Calendar
+import java.util.Collections
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 data class LiveTransferMetrics(
   val downloadedBytes: Long = 0L,
@@ -76,6 +81,11 @@ class DownloadEngine private constructor(private val appContext: Context) {
   private val liveMetricsMap = ConcurrentHashMap<String, LiveTransferMetrics>()
   private val httpOverrides = ConcurrentHashMap<String, HttpTaskOverrides>()
   private val reconcileMutex = Mutex()
+  private val activitiesLock = Any()
+  private val liveActivities = Collections.newSetFromMap(WeakHashMap<Activity, Boolean>())
+  @Volatile private var isUiAlive: Boolean = false
+  @Volatile var isShuttingDown: Boolean = false
+    private set
 
   private val _pendingHttpPrompts = MutableStateFlow<List<PendingHttpPrompt>>(emptyList())
   val pendingHttpPrompts: StateFlow<List<PendingHttpPrompt>> = _pendingHttpPrompts.asStateFlow()
@@ -314,7 +324,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
                 ),
             )
 
-          if (tickCount % 4 == 0) {
+          if (tickCount % 4 == 0 && !isShuttingDown) {
             if (reconcileMutex.tryLock()) {
               try {
                 reconcileQueueLocked()
@@ -334,7 +344,114 @@ class DownloadEngine private constructor(private val appContext: Context) {
     }
   }
 
+  fun registerActivity(activity: Activity) {
+    isShuttingDown = false
+    synchronized(activitiesLock) {
+      liveActivities.add(activity)
+      isUiAlive = true
+    }
+  }
+
+  fun onActivityStarted(activity: Activity) {
+    isShuttingDown = false
+    synchronized(activitiesLock) {
+      liveActivities.add(activity)
+      isUiAlive = true
+    }
+    syncForegroundService(true)
+  }
+
+  fun unregisterActivity(activity: Activity) {
+    synchronized(activitiesLock) {
+      liveActivities.remove(activity)
+      isUiAlive = liveActivities.any { !it.isFinishing && !it.isDestroyed }
+    }
+    if (!isUiAlive && !isShuttingDown) {
+      scheduleReconcile()
+    }
+  }
+
+  fun onAppTaskRemoved() {
+    synchronized(activitiesLock) {
+      liveActivities.clear()
+      isUiAlive = false
+    }
+  }
+
+  suspend fun shouldKeepForegroundServiceAlive(): Boolean {
+    if (isShuttingDown) return false
+    if (isUiAlive) return true
+    return repository.getAllTasks().any {
+      it.task.status == DownloadStatus.DOWNLOADING || it.task.isSeeding
+    }
+  }
+
+  fun requestExit() {
+    isShuttingDown = true
+    isUiAlive = false
+    scope.launch(NonCancellable) { shutdownAndExitInternal() }
+  }
+
+  suspend fun shutdownAndExitInternal() {
+    isShuttingDown = true
+    isUiAlive = false
+    reconcileMutex.withLock {
+      httpRunner.cancelAll()
+      liveMetricsMap.clear()
+      _pendingHttpPrompts.value = emptyList()
+
+      val tasks = repository.getAllTasks().map { it.task }
+      tasks.forEach { task ->
+        if (task.status == DownloadStatus.DOWNLOADING) {
+          if (task.sourceType != DownloadSourceType.HTTP) {
+            torrentEngine.pause(task.id)
+          }
+          repository.updateTaskStatus(
+            id = task.id,
+            status = DownloadStatus.PAUSED,
+            seeding = false,
+            forced = false,
+            note = null,
+          )
+        } else if (task.isSeeding) {
+          if (task.sourceType != DownloadSourceType.HTTP) {
+            torrentEngine.stop(task.id)
+          }
+          repository.updateTaskStatus(
+            id = task.id,
+            status = task.status,
+            seeding = false,
+            forced = false,
+            note = task.statusNote,
+          )
+        }
+      }
+
+      torrentEngine.stopSession()
+    }
+
+    withContext(Dispatchers.Main.immediate) {
+      runCatching {
+        appContext.stopService(Intent(appContext, DownloadForegroundService::class.java))
+      }
+      val toFinish =
+        synchronized(activitiesLock) {
+          val copy = liveActivities.toList()
+          liveActivities.clear()
+          copy
+        }
+      toFinish.forEach { activity ->
+        runCatching {
+          if (!activity.isFinishing && !activity.isDestroyed) {
+            activity.finishAndRemoveTask()
+          }
+        }
+      }
+    }
+  }
+
   fun scheduleReconcile() {
+    if (isShuttingDown) return
     scope.launch { reconcileQueueNow() }
   }
 
@@ -535,6 +652,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
   }
 
   suspend fun startTask(taskId: String, forceStart: Boolean) {
+    if (isShuttingDown) return
     reconcileMutex.withLock {
       startTaskLocked(taskId, forceStart)
       reconcileQueueLocked()
@@ -828,6 +946,7 @@ class DownloadEngine private constructor(private val appContext: Context) {
   }
 
   private suspend fun reconcileQueueLocked() {
+    if (isShuttingDown) return
     val settings = repository.getSettings()
     val maxSlots = settings.maxConcurrent.coerceIn(1, 32)
     torrentEngine.applyConcurrencySettings(maxSlots)
@@ -901,12 +1020,12 @@ class DownloadEngine private constructor(private val appContext: Context) {
         }
     }
 
-    // Manage Foreground Service notification
+    // Manage Foreground Service notification: keep alive while app is open OR transfers run
     val anyActive =
       repository.getAllTasks().any {
         it.task.status == DownloadStatus.DOWNLOADING || it.task.isSeeding
       }
-    syncForegroundService(anyActive)
+    syncForegroundService(!isShuttingDown && (isUiAlive || anyActive))
   }
 
   private suspend fun launchActiveTask(task: DownloadTaskEntity) {
@@ -919,9 +1038,9 @@ class DownloadEngine private constructor(private val appContext: Context) {
     }
   }
 
-  private fun syncForegroundService(active: Boolean) {
+  private fun syncForegroundService(shouldRun: Boolean) {
     val intent = Intent(appContext, DownloadForegroundService::class.java)
-    if (active) {
+    if (shouldRun && !isShuttingDown) {
       if (!DownloadForegroundService.isRunning) {
         intent.action = DownloadForegroundService.ACTION_START
         runCatching {
