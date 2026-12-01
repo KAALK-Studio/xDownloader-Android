@@ -855,7 +855,7 @@ fun MiesApplicationMenu(
       }
     }
 
-    // ── BOTTOM BAR: Status-bar-aligned strip with developer, website, email, copyright, & Exit ──
+    // ── BOTTOM BAR: Status-bar-aligned strip with developer, copyright, & Exit ──
     val showLabels = state.showButtonLabels
     val showIcons = !state.showButtonLabels || state.showButtonIcons
     val footerCaptionStyle =
@@ -914,53 +914,6 @@ fun MiesApplicationMenu(
                     onClick = { runCatching { uriHandler.openUri(strings.websiteUrl) } },
                   )
                   .padding(horizontal = 2.dp, vertical = 1.dp),
-            )
-          }
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Text(
-              text = strings.websiteDisplay,
-              style = footerCaptionStyle.copy(fontSize = 10.sp, textDecoration = TextDecoration.Underline),
-              color = colors.accent,
-              maxLines = 1,
-              modifier =
-                Modifier.testTag("menu_website_link")
-                  .clip(RoundedCornerShape(MiesDimens.radiusSmall))
-                  .clickable(
-                    role = Role.Button,
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = ripple(color = colors.accent),
-                    onClick = { runCatching { uriHandler.openUri(strings.websiteUrl) } },
-                  )
-                  .padding(vertical = 1.dp),
-            )
-            Text(
-              text = "·",
-              style = footerCaptionStyle.copy(fontSize = 10.sp),
-              color = colors.textTertiary,
-            )
-            Text(
-              text = strings.developerEmail,
-              style = footerCaptionStyle.copy(fontSize = 10.sp, textDecoration = TextDecoration.Underline),
-              color = colors.accent,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier =
-                Modifier.testTag("menu_email_link")
-                  .weight(1f, fill = false)
-                  .clip(RoundedCornerShape(MiesDimens.radiusSmall))
-                  .clickable(
-                    role = Role.Button,
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = ripple(color = colors.accent),
-                    onClick = {
-                      runCatching { uriHandler.openUri("mailto:${strings.developerEmail}") }
-                    },
-                  )
-                  .padding(vertical = 1.dp),
             )
           }
           Text(
