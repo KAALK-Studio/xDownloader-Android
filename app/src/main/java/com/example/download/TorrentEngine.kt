@@ -39,6 +39,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -79,16 +84,18 @@ class TorrentEngine(
   private val onTorrentFinishedCallback: suspend (taskId: String, totalBytes: Long, exportedUris: List<String>) -> Unit,
   private val onTorrentErrorCallback: suspend (taskId: String, message: String) -> Unit,
 ) {
-  private val sessionManager = SessionManager()
+  private val sessionManager by lazy { SessionManager() }
   private val startedLock = Any()
   @Volatile private var sessionStarted = false
 
-  // Maps taskId <-> lowercase hex infoHash
+  // Maps taskId <-> lowercase 40-char hex infoHash
   private val taskToHash = ConcurrentHashMap<String, String>()
   private val hashToTask = ConcurrentHashMap<String, String>()
   private val exportedCompletedIds = ConcurrentHashMap.newKeySet<String>()
   private val addingTaskIds = ConcurrentHashMap.newKeySet<String>()
+  private val taskStartMutexes = ConcurrentHashMap<String, Mutex>()
   private val previewFetchThreads = ConcurrentHashMap<String, Thread>()
+  private val previewSemaphore = Semaphore(2)
   private val lastTrackerNote = ConcurrentHashMap<String, String>()
   private val metadataSyncedIds = ConcurrentHashMap.newKeySet<String>()
 
@@ -127,6 +134,8 @@ class TorrentEngine(
         }
       }
     }
+
+  fun isAdding(taskId: String): Boolean = taskId in addingTaskIds
 
   fun ensureStarted(): Boolean {
     if (sessionStarted) return true
@@ -209,6 +218,7 @@ class TorrentEngine(
       sessionStarted = false
       taskToHash.clear()
       hashToTask.clear()
+      taskStartMutexes.clear()
       lastTrackerNote.clear()
       metadataSyncedIds.clear()
     }
@@ -291,27 +301,32 @@ class TorrentEngine(
           ?: ""
       val magnetTrackers = extractMagnetTrackers(magnetUri)
       val tempDir = DownloadStorageHelper.magnetPreviewTempDir(context)
-      if (hashHex.isNotEmpty()) {
-        previewFetchThreads[hashHex] = Thread.currentThread()
-      }
-      try {
+
+      previewSemaphore.withPermit {
         val rawBytes =
-          try {
-            sessionManager.fetchMagnet(magnetUri, timeoutSeconds, tempDir)
-          } catch (_: Throwable) {
-            null
-          }
-        if (rawBytes == null || rawBytes.isEmpty()) return@withContext null
-        val parsed = parseTorrentBytes(rawBytes) ?: return@withContext null
+          runCatching {
+            runInterruptible(Dispatchers.IO) {
+              val currentThread = Thread.currentThread()
+              if (hashHex.isNotEmpty()) {
+                previewFetchThreads[hashHex] = currentThread
+              }
+              try {
+                sessionManager.fetchMagnet(magnetUri, timeoutSeconds, tempDir)
+              } finally {
+                if (hashHex.isNotEmpty()) {
+                  previewFetchThreads.remove(hashHex, currentThread)
+                }
+              }
+            }
+          }.getOrNull()
+
+        if (rawBytes == null || rawBytes.isEmpty()) return@withPermit null
+        val parsed = parseTorrentBytes(rawBytes) ?: return@withPermit null
         val mergedTrackers = (magnetTrackers + parsed.trackers).distinct()
         parsed.copy(
           infoHashHex = parsed.infoHashHex.ifEmpty { hashHex },
           trackers = mergedTrackers,
         )
-      } finally {
-        if (hashHex.isNotEmpty()) {
-          previewFetchThreads.remove(hashHex)
-        }
       }
     }
 
@@ -329,13 +344,28 @@ class TorrentEngine(
         localTorrentFile.exists() -> runCatching { localTorrentFile.readBytes() }.getOrNull()
         explicitPathFile != null -> runCatching { explicitPathFile.readBytes() }.getOrNull()
         task.sourceUrl.startsWith("content://") || task.sourceUrl.startsWith("file://") ->
-          DownloadStorageHelper.readBytesFromUriOrFile(context, task.sourceUrl)
+          DownloadStorageHelper.readBytesFromUriOrFile(context, task.sourceUrl, MAX_TORRENT_BYTES)
         task.sourceUrl.startsWith("http://", ignoreCase = true) ||
           task.sourceUrl.startsWith("https://", ignoreCase = true) -> {
           runCatching {
-            val req = Request.Builder().url(task.sourceUrl).build()
+            val req = Request.Builder().url(task.sourceUrl.replace(" ", "%20")).build()
             httpClient.newCall(req).execute().use { resp ->
-              if (resp.isSuccessful) resp.body?.bytes() else null
+              if (!resp.isSuccessful) return@use null
+              val body = resp.body ?: return@use null
+              if (body.contentLength() > MAX_TORRENT_BYTES) return@use null
+              body.byteStream().use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16_384)
+                var total = 0L
+                while (true) {
+                  val read = input.read(buf)
+                  if (read <= 0) break
+                  total += read
+                  if (total > MAX_TORRENT_BYTES) return@use null
+                  out.write(buf, 0, read)
+                }
+                out.toByteArray()
+              }
             }
           }.getOrNull()
         }
@@ -374,6 +404,15 @@ class TorrentEngine(
   }
 
   suspend fun startOrResume(task: DownloadTaskEntity, startPaused: Boolean = false) {
+    val mutex = taskStartMutexes.getOrPut(task.id) { Mutex() }
+    mutex.withLock {
+      startOrResumeLocked(task, startPaused)
+    }
+  }
+
+  private suspend fun startOrResumeLocked(task: DownloadTaskEntity, startPaused: Boolean) {
+    var addedToAddingSet = false
+    var submittedToSession = false
     try {
       if (!ensureStarted()) {
         onTorrentErrorCallback(task.id, "BitTorrent engine failed to initialize")
@@ -381,28 +420,60 @@ class TorrentEngine(
       }
 
       // If a preview fetchMagnet call is currently running for this hash, wake it so its temporary handle clears.
-      val preHash = task.infoHash?.lowercase() ?: extractMagnetInfoHash(task.sourceUrl)
+      val preHash =
+        task.infoHash?.lowercase()?.takeIf { it.length == 40 }
+          ?: extractMagnetInfoHash(task.sourceUrl)
       if (!preHash.isNullOrBlank()) {
         previewFetchThreads.remove(preHash)?.interrupt()
-        delay(60L)
+      }
+
+      // Ensure any temporary UPLOAD_MODE preview handle from fetchMagnet() is removed before checking or adding.
+      val previewClearDeadline = System.currentTimeMillis() + 1500L
+      while (System.currentTimeMillis() < previewClearDeadline) {
+        val h = findHandle(task)
+        if (h == null || !h.isValid) break
+        val isPreviewOnly =
+          runCatching { h.flags().and_(TorrentFlags.UPLOAD_MODE).nonZero() }.getOrDefault(false)
+        if (!isPreviewOnly) break
+        runCatching { sessionManager.remove(h) }
+        delay(50L)
       }
 
       val existingHandle = findHandle(task)
       if (existingHandle != null && existingHandle.isValid) {
-        val isPreviewOnly = runCatching { existingHandle.flags().and_(TorrentFlags.UPLOAD_MODE).nonZero() }.getOrDefault(false)
+        val flags = runCatching { existingHandle.flags() }.getOrNull()
+        val isPreviewOnly = flags?.and_(TorrentFlags.UPLOAD_MODE)?.nonZero() == true
         if (!isPreviewOnly) {
-          applyFilePrioritiesFromDb(task.id, existingHandle)
+          val existingHash = runCatching { existingHandle.infoHash().toHex().lowercase() }.getOrNull()
+          val ownerTaskId = existingHash?.let { hashToTask[it] }
+          if (ownerTaskId != null && ownerTaskId != task.id) {
+            onTorrentErrorCallback(task.id, "Duplicate torrent is already in the download queue")
+            return
+          }
+          if (!existingHash.isNullOrBlank()) {
+            registerHash(task.id, existingHash)
+          }
+          val isPaused = flags?.and_(TorrentFlags.PAUSED)?.nonZero() == true
+          val isAutoManaged = flags?.and_(TorrentFlags.AUTO_MANAGED)?.nonZero() == true
           if (startPaused) {
-            existingHandle.unsetFlags(TorrentFlags.AUTO_MANAGED)
-            existingHandle.pause()
+            if (!isPaused || isAutoManaged) {
+              existingHandle.unsetFlags(TorrentFlags.AUTO_MANAGED)
+              existingHandle.pause()
+            }
           } else {
-            existingHandle.setFlags(TorrentFlags.AUTO_MANAGED)
-            existingHandle.resume()
-            runCatching { existingHandle.forceReannounce() }
+            if (isPaused || !isAutoManaged) {
+              applyFilePrioritiesFromDb(task.id)
+              existingHandle.setFlags(TorrentFlags.AUTO_MANAGED)
+              existingHandle.resume()
+              runCatching { existingHandle.forceReannounce() }
+            }
           }
           return
         }
       }
+
+      if (!addingTaskIds.add(task.id)) return
+      addedToAddingSet = true
 
       val saveDir = DownloadStorageHelper.taskStagingDir(context, task.id)
       val resumeFile = DownloadStorageHelper.resumeFileForTask(context, task.id)
@@ -433,6 +504,14 @@ class TorrentEngine(
             return
           }
           loadedTorrentInfo = ti
+          val hashHex = extractBestHashHex(ti)
+          val existingOwner = if (hashHex.isNotEmpty()) hashToTask[hashHex] else null
+          if (existingOwner != null && existingOwner != workingTask.id && findHandleByTaskId(existingOwner) != null) {
+            onTorrentErrorCallback(workingTask.id, "Duplicate torrent is already in the download queue")
+            return
+          }
+          if (hashHex.isNotEmpty()) registerHash(workingTask.id, hashHex)
+
           val resumed =
             if (resumeFile.exists()) {
               runCatching {
@@ -448,8 +527,6 @@ class TorrentEngine(
               null
             }
           val p = resumed ?: AddTorrentParams.createInstance().also { it.torrentInfo(ti) }
-          val hashHex = extractBestHashHex(ti)
-          if (hashHex.isNotEmpty()) registerHash(workingTask.id, hashHex)
 
           val dbFiles = repository.getTorrentFiles(workingTask.id)
           val numFiles = ti.files().numFiles()
@@ -470,14 +547,20 @@ class TorrentEngine(
               }
               .getOrNull() ?: return
           val hashHex = parsed.infoHashes.best.toHex().lowercase()
+          val existingOwner = if (hashHex.isNotEmpty()) hashToTask[hashHex] else null
+          if (existingOwner != null && existingOwner != workingTask.id && findHandleByTaskId(existingOwner) != null) {
+            onTorrentErrorCallback(workingTask.id, "Duplicate magnet torrent is already in the download queue")
+            return
+          }
           if (hashHex.isNotEmpty()) registerHash(workingTask.id, hashHex)
+          if (parsed.name().isNullOrBlank()) {
+            parsed.name(workingTask.fileName.ifBlank { hashHex })
+          }
           parsed
         } else {
           onTorrentErrorCallback(workingTask.id, "Unable to read .torrent file from storage")
           return
         }
-
-      if (!addingTaskIds.add(task.id)) return
 
       params.savePath(saveDir.absolutePath)
 
@@ -500,10 +583,15 @@ class TorrentEngine(
         params.flags(params.flags().or_(TorrentFlags.AUTO_MANAGED).and_(TorrentFlags.PAUSED.inv()))
       }
 
+      submittedToSession = true
       SessionHandle(sessionManager.swig()).asyncAddTorrent(params)
     } catch (t: Throwable) {
-      addingTaskIds.remove(task.id)
+      submittedToSession = false
       onTorrentErrorCallback(task.id, t.message ?: "Failed to start torrent transfer")
+    } finally {
+      if (addedToAddingSet && !submittedToSession) {
+        addingTaskIds.remove(task.id)
+      }
     }
   }
 
@@ -584,23 +672,29 @@ class TorrentEngine(
     } == true
 
   suspend fun syncMetadataFromActiveHandle(task: DownloadTaskEntity): Boolean {
-    val handle = findHandle(task) ?: return false
-    if (!handle.isValid) return false
-    val isPreview =
-      runCatching { handle.flags().and_(TorrentFlags.UPLOAD_MODE).nonZero() }.getOrDefault(false)
-    if (isPreview) return false
-    val ti = runCatching { handle.torrentFile() }.getOrNull() ?: return false
-    if (!ti.isValid) return false
+    val bencoded =
+      runCatching {
+        val handle = findHandle(task) ?: return false
+        if (!handle.isValid) return false
+        val isPreview =
+          runCatching { handle.flags().and_(TorrentFlags.UPLOAD_MODE).nonZero() }.getOrDefault(false)
+        if (isPreview) return false
+        val ti = handle.torrentFile()?.takeIf { it.isValid } ?: return false
+        ti.bencode()?.takeIf { it.isNotEmpty() }
+      }.getOrNull() ?: return false
+
+    val parsedTi = runCatching { TorrentInfo.bdecode(bencoded) }.getOrNull()?.takeIf { it.isValid }
+      ?: return false
     val latest = repository.getTask(task.id) ?: task
     val torrentFile = DownloadStorageHelper.torrentFileForTask(context, task.id)
     runCatching {
       torrentFile.parentFile?.mkdirs()
-      torrentFile.writeBytes(ti.bencode())
+      torrentFile.writeBytes(bencoded)
     }
-    val updated = saveTorrentInfoToRoom(latest, ti, torrentFile.absolutePath)
+    val updated = saveTorrentInfoToRoom(latest, parsedTi, torrentFile.absolutePath)
     repository.upsertTask(updated)
     metadataSyncedIds.add(task.id)
-    applyFilePrioritiesFromDb(task.id, handle)
+    applyFilePrioritiesFromDb(task.id)
     return true
   }
 
@@ -614,6 +708,7 @@ class TorrentEngine(
       }
       previewFetchThreads.remove(hash)?.interrupt()
     }
+    taskStartMutexes.remove(taskId)
     exportedCompletedIds.remove(taskId)
     lastTrackerNote.remove(taskId)
     metadataSyncedIds.remove(taskId)
@@ -632,6 +727,9 @@ class TorrentEngine(
     runCatching {
       val handle = findHandle(task) ?: return null
       if (!handle.isValid) return null
+      val isPreview =
+        runCatching { handle.flags().and_(TorrentFlags.UPLOAD_MODE).nonZero() }.getOrDefault(false)
+      if (isPreview) return null
       val status = handle.status()
       val hasMeta = status.hasMetadata()
       if (hasMeta && task.torrentFilePath.isNullOrBlank() && metadataSyncedIds.add(task.id)) {
@@ -680,52 +778,83 @@ class TorrentEngine(
       )
     }.getOrNull()
 
-  private fun applyFilePrioritiesFromDb(taskId: String, handle: TorrentHandle) {
-    scope.launch(Dispatchers.IO) {
-      val files = repository.getTorrentFiles(taskId)
-      if (files.isNotEmpty() && handle.isValid) {
-        updateFileSelection(taskId, files)
-      }
+  private suspend fun applyFilePrioritiesFromDb(taskId: String) {
+    val files = repository.getTorrentFiles(taskId)
+    if (files.isNotEmpty()) {
+      updateFileSelection(taskId, files)
     }
   }
 
   private fun onAddTorrentAlert(alert: AddTorrentAlert) {
-    val handle = alert.handle()
-    if (!handle.isValid) return
-    val hashHex = handle.infoHash().toHex().lowercase()
+    val ec = runCatching { alert.error() }.getOrNull()
+    val errorVal = ec?.value() ?: 0
+    val errorMsg = if (errorVal != 0) ec?.message().orEmpty() else ""
+
+    val handle = runCatching { alert.handle() }.getOrNull()
+    val handleValid = handle != null && runCatching { handle.isValid }.getOrDefault(false)
+    val hashHex =
+      (if (handleValid) runCatching { handle.infoHash().toHex().lowercase() }.getOrNull() else null)
+        ?: runCatching { alert.params()?.infoHashes?.best?.toHex()?.lowercase() }.getOrNull()
+        ?: return
+
     val taskId = hashToTask[hashHex] ?: return
     addingTaskIds.remove(taskId)
+
+    if (errorVal != 0 && !handleValid) {
+      if (findHandleByTaskId(taskId) == null) {
+        val msg = errorMsg.ifBlank { "Failed to add torrent (error $errorVal)" }
+        scope.launch(Dispatchers.IO) {
+          onTorrentErrorCallback(taskId, msg)
+        }
+      }
+      return
+    }
+    if (!handleValid) return
+
+    // Never pass alert.handle() across threads: its C++ memory belongs to SessionManager's alert buffer.
     scope.launch(Dispatchers.IO) {
-      applyFilePrioritiesFromDb(taskId, handle)
+      applyFilePrioritiesFromDb(taskId)
     }
   }
 
   private fun onMetadataReceived(alert: MetadataReceivedAlert) {
-    val handle = alert.handle()
-    if (!handle.isValid) return
+    val handle = runCatching { alert.handle() }.getOrNull() ?: return
+    if (!runCatching { handle.isValid }.getOrDefault(false)) return
     val hashHex = runCatching { handle.infoHash().toHex().lowercase() }.getOrNull() ?: return
     val taskId = hashToTask[hashHex] ?: return
-    val ti = runCatching { handle.torrentFile() }.getOrNull()?.takeIf { it.isValid } ?: return
+    // Extract bencoded bytes synchronously inside alert callback; never share alert.handle() or ti across threads.
+    val bencoded =
+      runCatching {
+        val ti = handle.torrentFile()?.takeIf { it.isValid } ?: return@runCatching null
+        ti.bencode()?.takeIf { it.isNotEmpty() }
+      }.getOrNull() ?: return
+
     scope.launch(Dispatchers.IO) {
+      val parsedTi = runCatching { TorrentInfo.bdecode(bencoded) }.getOrNull()?.takeIf { it.isValid }
+        ?: return@launch
       val task = repository.getTask(taskId) ?: return@launch
       val torrentFile = DownloadStorageHelper.torrentFileForTask(context, taskId)
       runCatching {
         torrentFile.parentFile?.mkdirs()
-        torrentFile.writeBytes(ti.bencode())
+        torrentFile.writeBytes(bencoded)
       }
-      val updated = saveTorrentInfoToRoom(task, ti, torrentFile.absolutePath)
+      val updated = saveTorrentInfoToRoom(task, parsedTi, torrentFile.absolutePath)
       repository.updateTask(updated)
       metadataSyncedIds.add(taskId)
-      runCatching {
-        applyFilePrioritiesFromDb(taskId, handle)
-        handle.saveResumeData()
+      applyFilePrioritiesFromDb(taskId)
+      findHandleByTaskId(taskId)?.let { freshHandle ->
+        runCatching {
+          if (freshHandle.isValid) {
+            freshHandle.saveResumeData()
+          }
+        }
       }
     }
   }
 
   private fun onTorrentFinished(alert: TorrentFinishedAlert) {
-    val handle = alert.handle()
-    if (!handle.isValid) return
+    val handle = runCatching { alert.handle() }.getOrNull() ?: return
+    if (!runCatching { handle.isValid }.getOrDefault(false)) return
     val hashHex = runCatching { handle.infoHash().toHex().lowercase() }.getOrNull() ?: return
     val taskId = hashToTask[hashHex] ?: return
     if (!exportedCompletedIds.add(taskId)) return
@@ -775,25 +904,30 @@ class TorrentEngine(
   }
 
   private fun onTorrentError(alert: TorrentErrorAlert) {
-    val handle = alert.handle()
-    val hashHex = if (handle.isValid) handle.infoHash().toHex().lowercase() else return
+    val handle = runCatching { alert.handle() }.getOrNull() ?: return
+    if (!runCatching { handle.isValid }.getOrDefault(false)) return
+    val hashHex = runCatching { handle.infoHash().toHex().lowercase() }.getOrNull() ?: return
     val taskId = hashToTask[hashHex] ?: return
     addingTaskIds.remove(taskId)
-    val msg = alert.error()?.message() ?: "Torrent transfer error"
+    val msg = runCatching { alert.error()?.message() }.getOrNull() ?: "Torrent transfer error"
     scope.launch(Dispatchers.IO) {
       onTorrentErrorCallback(taskId, msg)
     }
   }
 
   private fun onSaveResumeData(alert: SaveResumeDataAlert) {
-    val handle = alert.handle()
-    if (!handle.isValid) return
-    val hashHex = handle.infoHash().toHex().lowercase()
+    val handle = runCatching { alert.handle() }.getOrNull() ?: return
+    if (!runCatching { handle.isValid }.getOrDefault(false)) return
+    val hashHex = runCatching { handle.infoHash().toHex().lowercase() }.getOrNull() ?: return
     val taskId = hashToTask[hashHex] ?: return
-    val params = alert.params() ?: return
-    runCatching {
-      val bytes = AddTorrentParams.writeResumeData(params).bencode()
-      if (bytes != null && bytes.isNotEmpty()) {
+    val bytes =
+      runCatching {
+        val params = alert.params() ?: return@runCatching null
+        AddTorrentParams.writeResumeData(params).bencode()
+      }.getOrNull() ?: return
+    if (bytes.isEmpty()) return
+    scope.launch(Dispatchers.IO) {
+      runCatching {
         val resumeFile = DownloadStorageHelper.resumeFileForTask(context, taskId)
         resumeFile.parentFile?.mkdirs()
         resumeFile.writeBytes(bytes)
@@ -802,23 +936,24 @@ class TorrentEngine(
   }
 
   private fun onTrackerError(alert: TrackerErrorAlert) {
-    val handle = alert.handle()
-    if (!handle.isValid) return
-    val hashHex = handle.infoHash().toHex().lowercase()
+    val handle = runCatching { alert.handle() }.getOrNull() ?: return
+    if (!runCatching { handle.isValid }.getOrDefault(false)) return
+    val hashHex = runCatching { handle.infoHash().toHex().lowercase() }.getOrNull() ?: return
     val taskId = hashToTask[hashHex] ?: return
     val reason =
-      alert.errorMessage()?.takeIf { it.isNotBlank() }
-        ?: alert.error()?.message()?.takeIf { it.isNotBlank() }
-        ?: "Tracker error"
+      runCatching {
+        alert.errorMessage()?.takeIf { it.isNotBlank() }
+          ?: alert.error()?.message()?.takeIf { it.isNotBlank() }
+      }.getOrNull() ?: "Tracker error"
     lastTrackerNote[taskId] = "Tracker: $reason"
   }
 
   private fun onTrackerReply(alert: TrackerReplyAlert) {
-    val handle = alert.handle()
-    if (!handle.isValid) return
-    val hashHex = handle.infoHash().toHex().lowercase()
+    val handle = runCatching { alert.handle() }.getOrNull() ?: return
+    if (!runCatching { handle.isValid }.getOrDefault(false)) return
+    val hashHex = runCatching { handle.infoHash().toHex().lowercase() }.getOrNull() ?: return
     val taskId = hashToTask[hashHex] ?: return
-    if (alert.numPeers() > 0) {
+    if (runCatching { alert.numPeers() }.getOrDefault(0) > 0) {
       lastTrackerNote.remove(taskId)
     }
   }
@@ -873,11 +1008,11 @@ class TorrentEngine(
     val candidates =
       listOfNotNull(
         taskToHash[task.id],
-        task.infoHash?.lowercase(),
+        task.infoHash?.lowercase()?.takeIf { it.length == 40 },
         if (task.sourceUrl.startsWith("magnet:", ignoreCase = true)) {
           runCatching {
             AddTorrentParams.parseMagnetUri(task.sourceUrl).infoHashes.best.toHex().lowercase()
-          }.getOrNull()
+          }.getOrNull() ?: extractMagnetInfoHash(task.sourceUrl)
         } else {
           null
         },
@@ -887,7 +1022,14 @@ class TorrentEngine(
       if (knownHash.length == 40) {
         val h = runCatching { sessionManager.find(Sha1Hash(knownHash)) }.getOrNull()
         if (h != null && h.isValid) {
-          registerHash(task.id, knownHash)
+          val isPreviewOnly =
+            runCatching { h.flags().and_(TorrentFlags.UPLOAD_MODE).nonZero() }.getOrDefault(false)
+          if (!isPreviewOnly) {
+            val currentOwner = hashToTask[knownHash]
+            if (currentOwner == null || currentOwner == task.id) {
+              registerHash(task.id, knownHash)
+            }
+          }
           return h
         }
       }
@@ -903,6 +1045,7 @@ class TorrentEngine(
 
   private fun registerHash(taskId: String, hashHex: String) {
     val clean = hashHex.lowercase()
+    if (clean.length != 40) return
     taskToHash[taskId] = clean
     hashToTask[clean] = taskId
   }
@@ -917,9 +1060,37 @@ class TorrentEngine(
   }
 
   companion object {
+    private const val MAX_TORRENT_BYTES = 16L * 1024L * 1024L
+
     fun extractMagnetInfoHash(magnet: String): String? {
-      val match = Regex("""urn:btih:([a-fA-F0-9]{40}|[A-Za-z2-7]{32})""").find(magnet)
-      return match?.groupValues?.getOrNull(1)?.lowercase()
+      val match = Regex("""urn:btih:([a-fA-F0-9]{40}|[A-Za-z2-7]{32})""", RegexOption.IGNORE_CASE).find(magnet)
+      val raw = match?.groupValues?.getOrNull(1) ?: return null
+      return if (raw.length == 40) raw.lowercase() else base32ToHex(raw)
+    }
+
+    internal fun base32ToHex(base32: String): String? {
+      if (base32.length != 32) return null
+      val out = ByteArray(20)
+      var buffer = 0
+      var bitsLeft = 0
+      var outIdx = 0
+      for (ch in base32) {
+        val value =
+          when (ch) {
+            in 'A'..'Z' -> ch - 'A'
+            in 'a'..'z' -> ch - 'a'
+            in '2'..'7' -> 26 + (ch - '2')
+            else -> return null
+          }
+        buffer = (buffer shl 5) or value
+        bitsLeft += 5
+        if (bitsLeft >= 8) {
+          bitsLeft -= 8
+          out[outIdx++] = ((buffer shr bitsLeft) and 0xFF).toByte()
+        }
+      }
+      if (outIdx != 20) return null
+      return out.joinToString("") { b -> "%02x".format(b.toInt() and 0xFF) }
     }
 
     fun extractMagnetTrackers(magnet: String): List<String> {

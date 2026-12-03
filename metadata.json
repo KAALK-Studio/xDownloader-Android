@@ -1,6 +1,6 @@
 {
   "name": "xDownloader",
-  "description": "xDownloader download manager by Hoorband with multi-segment HTTP/HTTPS and BitTorrent/Magnet support.",
+  "description": "xDownloader by Hoorband with multi-segment HTTP/HTTPS and BitTorrent/Magnet support.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

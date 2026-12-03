@@ -32,6 +32,7 @@ import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
 
 /**
  * Multi-segment HTTP/HTTPS downloader with:
@@ -56,6 +57,7 @@ class HttpDownloadRunner(
   companion object {
     private const val MIN_STEAL_REMAINING_BYTES = 262_144L // 256 KB minimum tail to split
     private const val MIN_SEGMENT_SIZE_BYTES = 524_288L // 512 KB minimum for multi-segment
+    private const val MAX_TORRENT_BYTES = 16L * 1024L * 1024L // 16 MB max .torrent payload
     private const val BUFFER_SIZE = 32_768
     private const val MAX_TRANSIENT_RETRIES = 3
     private const val USER_AGENT =
@@ -753,7 +755,7 @@ class HttpDownloadRunner(
             if (looksLikeTorrent) {
               val torrentBytes =
                 if (code == 200) {
-                  resp.body?.bytes()
+                  readBoundedBody(resp.body, MAX_TORRENT_BYTES)
                 } else {
                   val fullReq =
                     Request.Builder()
@@ -770,7 +772,7 @@ class HttpDownloadRunner(
                         )
                       }
                       if (!fullResp.isSuccessful) throw IllegalStateException("HTTP ${fullResp.code}")
-                      fullResp.body?.bytes()
+                      readBoundedBody(fullResp.body, MAX_TORRENT_BYTES)
                     }
                 }
               if (torrentBytes != null && torrentBytes.isNotEmpty()) {
@@ -845,6 +847,25 @@ class HttpDownloadRunner(
       lastModified = resp.header("Last-Modified"),
       isTorrentPayload = looksLikeTorrent,
     )
+  }
+
+  private fun readBoundedBody(body: ResponseBody?, maxBytes: Long): ByteArray? {
+    if (body == null) return null
+    val declared = body.contentLength()
+    if (declared > maxBytes) return null
+    return body.byteStream().use { input ->
+      val out = java.io.ByteArrayOutputStream()
+      val buf = ByteArray(16_384)
+      var total = 0L
+      while (true) {
+        val read = input.read(buf)
+        if (read <= 0) break
+        total += read
+        if (total > maxBytes) return null
+        out.write(buf, 0, read)
+      }
+      out.toByteArray()
+    }
   }
 
   private fun parseContentDispositionFilename(header: String?): String? {

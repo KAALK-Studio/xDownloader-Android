@@ -1047,6 +1047,7 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
     val nonMagnetEntries =
       parseMixedLinks(state.addLinksDraft)
         .filter { detectSourceType(it) != DownloadSourceType.MAGNET }
+        .distinct()
     val stagedTorrents = state.stagedTorrents
     val totalNew = nonMagnetEntries.size + stagedTorrents.size
     if (totalNew == 0) return
@@ -1174,7 +1175,9 @@ class DownloadManagerViewModel(application: Application) : AndroidViewModel(appl
         preselectedFilesByTaskId = preselectedFiles,
         startImmediately = startImmediately,
       )
-      DownloadStorageHelper.cleanupStagedTorrents(appContext)
+      stagedTorrents.mapNotNull { it.stagedTorrentPath }.forEach { path ->
+        runCatching { File(path).delete() }
+      }
     }
   }
 
